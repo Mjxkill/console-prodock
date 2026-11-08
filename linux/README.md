@@ -97,7 +97,9 @@ for CPU/GPU cache maintenance. The detailed origins are in [PROVENANCE.md](PROVE
 `pgprot_noncached()` alone does not establish an uncached GPU window on this
 configuration; the driver performs explicit synchronization at ownership
 boundaries. Applications must keep surfaces and mesh data stable while used by
-the accelerator. Cache/DMA integration is still a separate development topic.
+the accelerator. The native SPI DMA driver uses the same cache-service ABI with
+private buffers; its [integration test record](../TESTS/spi_dma_production_20261107/TEST_RECORD.md)
+separates compiled/local validation from installation and hardware qualification.
 
 The earlier C37/R12 and G22r0 desktop tests remain in
 [Linux validation](../TESTS/LINUX_PRODOCK_20261009.md),

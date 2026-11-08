@@ -1,11 +1,14 @@
 """Evidence/identity boundaries of the local project dashboard; no hardware."""
 import importlib.util
+import io
 import json
 from pathlib import Path
 import sys
 import tempfile
 import types
 import unittest
+import shutil
+import subprocess
 from unittest.mock import patch
 
 try:
@@ -37,6 +40,97 @@ class CollectorTests(unittest.TestCase):
             features=[dict(name='Simulation',state=state,tests=[test] if tests is None else tests)])],builds=[],events=[])
         self.write('tools/project_dashboard/data.json',data)
         return data
+
+    def test_registry_larger_than_evidence_limit_is_read(self):
+        """The real inventory reached 277045 bytes; it is not a proof file."""
+        data=self.registry()
+        data['padding']=''
+        data['padding']='x'*(277045-len(json.dumps(data).encode()))
+        path=self.write('tools/project_dashboard/data.json',data)
+        self.assertEqual(path.stat().st_size,277045)
+        with patch.object(c,'_workers',return_value=[]):out=c.collect(self.root)
+        self.assertEqual(out['registry_status'],'OK')
+        self.assertIsNone(out['registry_error'])
+        self.assertEqual(out['topics'][0]['id'],'example')
+
+    def test_empty_registry_is_valid_and_distinct_from_failure(self):
+        self.write('tools/project_dashboard/data.json',{'topics':[]})
+        with patch.object(c,'_workers',return_value=[]):out=c.collect(self.root)
+        self.assertEqual(out['topics'],[])
+        self.assertEqual(out['registry_status'],'OK')
+        self.assertIsNone(out['registry_error'])
+
+    def test_registry_failures_are_explicit(self):
+        path=self.root/'tools/project_dashboard/data.json'
+        for raw in (None,b'{broken',b'\xff',b'null',b'[]',b'{"topics":{}}',
+                    b'{"topics":[null]}',b'{"topics":[{"id":"x"}]}',
+                    b' '*(1048576+1)):
+            with self.subTest(raw=repr(raw[:40]) if raw else None):
+                if raw is None:
+                    if path.exists():path.unlink()
+                else:path.write_bytes(raw)
+                with patch.object(c,'_workers',return_value=[]):out=c.collect(self.root)
+                self.assertEqual(out['registry_status'],'ERROR')
+                self.assertIsInstance(out['registry_error'],str)
+                self.assertTrue(out['registry_error'])
+                self.assertEqual(out['topics'],[])
+
+    def test_registry_permission_error_is_explicit(self):
+        self.registry()
+        with patch.object(Path,'open',side_effect=PermissionError), \
+             patch.object(c,'_workers',return_value=[]):
+            out=c.collect(self.root)
+        self.assertEqual(out['registry_status'],'ERROR')
+        self.assertIn('read',out['registry_error'].lower())
+
+    def test_registry_read_remains_bounded_and_path_confined(self):
+        self.registry()
+        path=self.root/'tools/project_dashboard/data.json'
+        path.unlink();path.symlink_to('/etc/passwd')
+        with patch.object(c,'_workers',return_value=[]):out=c.collect(self.root)
+        self.assertEqual(out['registry_status'],'ERROR')
+        self.assertNotIn('root:',out['registry_error'])
+
+    def test_large_evidence_still_cannot_validate_a_feature(self):
+        self.registry()
+        self.write('TESTS/proof.json',{'passed':True,'padding':'x'*262144})
+        with patch.object(c,'_workers',return_value=[]):out=c.collect(self.root)
+        self.assertEqual(out['registry_status'],'OK')
+        self.assertEqual(out['topics'][0]['features'][0]['tests'][0]['status'],'UNKNOWN')
+
+    def test_registry_limit_is_inclusive_and_stream_read_is_bounded(self):
+        data={'topics':[],'padding':''}
+        data['padding']='x'*(1048576-len(json.dumps(data).encode()))
+        self.write('tools/project_dashboard/data.json',data)
+        with patch.object(c,'_workers',return_value=[]):out=c.collect(self.root)
+        self.assertEqual(out['registry_status'],'OK')
+        stream=io.BytesIO(b' '*(1048576+50))
+        original_open=Path.open
+        registry_path=self.root/'tools/project_dashboard/data.json'
+        def bounded_registry_open(path,*args,**kwargs):
+            return stream if path == registry_path else original_open(path,*args,**kwargs)
+        with patch.object(stream,'read',wraps=stream.read) as read, \
+             patch.object(Path,'open',bounded_registry_open), \
+             patch.object(c,'_workers',return_value=[]):
+            out=c.collect(self.root)
+        self.assertEqual(out['registry_status'],'ERROR')
+        read.assert_called_once_with(1048577)
+
+    def test_nested_malformed_registry_never_becomes_a_successful_snapshot(self):
+        for change in ({'features':[None]}, {'features':[{'name':'x','tests':None}]},
+                       {'done':[None]}, {'loaded_check':None}):
+            with self.subTest(change=change):
+                self.write('tools/project_dashboard/data.json',
+                           {'topics':[{'id':'x','title':'X',**change}]})
+                with patch.object(c,'_workers',return_value=[]):out=c.collect(self.root)
+                self.assertEqual(out['registry_status'],'ERROR')
+                self.assertTrue(out['registry_error'])
+
+    def test_registry_failure_does_not_hide_independent_workers(self):
+        row={'task':'observed-task','state':'RUNNING','model':'glm-5.3-flash'}
+        with patch.object(c,'_workers',return_value=[row]):out=c.collect(self.root)
+        self.assertEqual(out['registry_status'],'ERROR')
+        self.assertEqual(out['workers'],[row])
 
     def test_missing_evidence_never_passes(self):
         self.registry()
@@ -144,6 +238,75 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(c._check(self.root,spec)['status'],'FAIL')
         spec['sha256']='0'*64
         self.assertEqual(c._check(self.root,spec)['status'],'UNKNOWN')
+
+
+class RegistryUiTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is required for UI state tests')
+    def test_registry_error_preserves_last_valid_snapshot_and_survives_heartbeat(self):
+        """Execute the real snapshot/error functions with a minimal DOM adapter."""
+        script = r'''
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const start = source.indexOf('function acceptSnapshot(');
+const end = source.indexOf('async function refresh(');
+assert(start >= 0 && end > start);
+const nodes = new Map();
+function element(id) {
+  if (!nodes.has(id)) nodes.set(id, {
+    hidden: true, value: 'all', options: [], textContent: '', className: '',
+    replaceChildren(...children) { this.options = children; },
+    append(child) { this.options.push(child); }
+  });
+  return nodes.get(id);
+}
+let renders = 0;
+const state = {
+  data: null, signature: null, collectionHealthy: false, lastHeartbeat: 0,
+  $: element, date: value => value, Date,
+  Option: function(text, value) { this.text = text; this.value = value; },
+  rememberDisclosures: () => [], restoreDisclosures: () => {},
+  overview: () => renders++, renderPerformance: () => renders++, renderFeatures: () => renders++,
+  renderWorkers: () => renders++, renderActivity: () => renders++
+};
+vm.createContext(state);
+vm.runInContext(source.slice(start, end), state);
+const failed = {topics: [], registry_status: 'ERROR', registry_error: 'Registry exceeds the 1048576-byte limit.'};
+state.acceptSnapshot(failed);
+assert.equal(state.data, null);
+assert.equal(state.collectionHealthy, false);
+assert.equal(element('error').hidden, false);
+assert.match(element('error').textContent, /Project registry unavailable.*1048576/);
+assert.match(element('error').textContent, /No valid project snapshot/);
+state.heartbeat('later');
+assert.equal(element('error').hidden, false);
+const valid = {topics: [], workers: [], registry_status: 'OK', registry_error: null, generated_at: 'now'};
+state.acceptSnapshot(valid);
+assert.equal(state.data, valid);
+assert.equal(state.collectionHealthy, true);
+assert.equal(element('error').hidden, true);
+assert.equal(renders, 5);
+state.acceptSnapshot(failed);
+assert.equal(state.data, valid);
+assert.equal(element('error').hidden, false);
+assert.match(element('error').textContent, /last valid snapshot remains visible/);
+state.heartbeat('later');
+assert.equal(state.collectionHealthy, false);
+assert.equal(element('error').hidden, false);
+state.acceptSnapshot({topics: []});
+assert.match(element('error').textContent, /missing or invalid/);
+state.acceptSnapshot(valid);
+assert.equal(state.collectionHealthy, true);
+assert.equal(element('error').hidden, true);
+assert.equal(renders, 5); // Same valid content need not render again to recover.
+'''
+        app=Path(__file__).with_name('app.js')
+        # No JIT is needed for this state-machine test; V8's executable-code
+        # reservation otherwise exceeds the isolated test worker's VM limit.
+        result=subprocess.run([shutil.which('node'),'--jitless','-e',script,str(app)],
+                              text=True,capture_output=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
 
 if __name__=='__main__':unittest.main(verbosity=2)

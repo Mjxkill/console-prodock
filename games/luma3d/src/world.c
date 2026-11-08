@@ -1,32 +1,32 @@
+#include "luma3d_amber.h"
 #include "luma3d_render.h"
 #include "generated.h"
+#include "luma3d_surface.h"
 #include <math.h>
+#include "workshop_apron.h"
+#include "amber_data.h"
 
-static float ground(float x,float z) {
-    x=fminf(159.9999f,fmaxf(0,x)); z=fminf(159.9999f,fmaxf(0,z));
-    int ix=(int)(x*.5f),iz=(int)(z*.5f); float u=x*.5f-ix,v=z*.5f-iz;
-    float a=l3_asset_heights[iz][ix],b=l3_asset_heights[iz][ix+1];
-    float c=l3_asset_heights[iz+1][ix+1],d=l3_asset_heights[iz+1][ix];
-    return u>=v?a+(b-a)*u+(c-b)*v:a+(c-d)*u+(d-a)*v;
-}
+static float ground(float x,float z) {return l3_surface_ground(x,z);}
 static int bridge(float x,float z,float radius,float *deck) {
-    for(unsigned i=0;i<l3_asset_collider_count;i++) {
-        const L3AssetCollider *c=&l3_asset_colliders[i];
-        if(c->kind!=L3_COLLIDER_BRIDGE)continue;
-        float dx=x-c->x,dz=z-c->z,s=sinf(c->yaw),co=cosf(c->yaw);
-        float u=co*dx-s*dz,v=s*dx+co*dz;
-        if(fabsf(u)<=c->length*.5f&&fabsf(v)<=c->width*.5f-radius) {
-            *deck=c->y+c->arch_height*sinf(3.14159265f*(u/c->length+.5f));return 1;
-        }
-    }return 0;
+    return l3_surface_bridge(x,z,radius,deck);
+}
+static float apron(float x,float z,float floor) {
+    if(z<63.5f||z>66.5f||x<108||x>121.3f||(x>111.2f&&x<121))return floor;
+    for(unsigned i=0;i<sizeof(apron_triangles)/sizeof(*apron_triangles);i++){
+        const L3Vec3 *v=apron_triangles[i];
+        float dx=x-v[0].x,dz=z-v[0].z,ax=v[1].x-v[0].x,az=v[1].z-v[0].z,bx=v[2].x-v[0].x,bz=v[2].z-v[0].z;
+        float det=ax*bz-az*bx,a=(dx*bz-dz*bx)/det,b=(ax*dz-az*dx)/det;
+        if(a>=-1e-6f&&b>=-1e-6f&&a+b<=1.000001f)floor=fmaxf(floor,v[0].y+a*(v[1].y-v[0].y)+b*(v[2].y-v[0].y));
+    }
+    return floor;
 }
 static float height(void *ctx,float x,float z) {
-    (void)ctx;float y=ground(x,z),deck;
-    return bridge(x,z,0,&deck)?fmaxf(y,deck):y;
+    (void)ctx;if(x>=192)return l3_amber_ground(x,z);float y=ground(x,z),deck;
+    return apron(x,z,bridge(x,z,0,&deck)?fmaxf(y,deck):y);
 }
 static int blocked(void *ctx,float x,float y,float z,float r,float h) {
     (void)ctx;
-    for(unsigned i=0;i<l3_asset_collider_count;i++) {
+    for(unsigned i=x>=192?AMBER_FIRST_COLLIDER:0,end=x>=192?l3_asset_collider_count:AMBER_FIRST_COLLIDER;i<end;i++) {
         const L3AssetCollider *c=&l3_asset_colliders[i];
         if(c->kind==L3_COLLIDER_BRIDGE||y>=c->max_y||y+h<=c->min_y)continue;
         if(c->kind==L3_COLLIDER_CIRCLE&&hypotf(x-c->x,z-c->z)<r+c->radius)return 1;

@@ -10,9 +10,12 @@ import json
 from pathlib import Path
 import struct
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 GAME = ROOT/'games/luma3d'
+sys.path.insert(0,str(GAME/'tools'))
+from asset_sources import world_sources
 
 
 def main():
@@ -41,8 +44,8 @@ int main(int argc,char **argv) {
 }
 ''')
     files = [GAME/'src/game.c',GAME/'src/world.c',GAME/'src/render.c',
-             GAME/'world/data.c',ROOT/'fw_console/gpu_v1.c',ROOT/'fw_console/gpu_geometry.c']
-    command = ['cc','-std=c11','-O2','-Wall','-Wextra','-Werror','-Wno-misleading-indentation',
+             *world_sources(GAME),ROOT/'fw_console/gpu_v1.c',ROOT/'fw_console/gpu_geometry.c']
+    command = ['cc','-Wa,-I,'+str(GAME),'-std=c11','-O2','-Wall','-Wextra','-Werror','-Wno-misleading-indentation',
                '-ffunction-sections','-fdata-sections','-ffp-contract=off',
                *['-I'+str(x) for x in [GAME/'include',GAME/'world',ROOT/'fw_console',ROOT/'linux/drivers']],
                str(source),*[str(f) for f in files],'-Wl,--gc-sections','-lm','-o',str(out/'capture_two')]

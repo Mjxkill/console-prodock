@@ -1,6 +1,7 @@
 """Do not confuse candidate simulations with a preserved hardware release."""
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -44,6 +45,60 @@ class BoardContractTests(unittest.TestCase):
         self.assertTrue(bc.production_path('tools/build_gpu.py'))
         self.assertFalse(bc.production_path('linux/build/src/kernel/foo.c'))
         self.assertFalse(bc.production_path('tang/rtl/ae350/temp/FIFO/old.v'))
+
+    def test_current_game_inputs_are_tracked_without_candidate_archives(self):
+        for name in ('include/luma3d_game.h', 'include/l3_puzzle_ui.inc',
+                     'minigames/l3_memory.c', 'minigames/l3_memory.h',
+                     'world/data.c', 'world/generated.h', 'world/export_c.py',
+                     'Makefile', 'sources.mk'):
+            with self.subTest(name=name):
+                self.assertTrue(bc.production_path('games/luma3d/'+name))
+        for name in ('build/copy/src/game.c', 'candidates/old/src/game.c',
+                     'minigames/tests/baseline_old/l3_memory.c',
+                     'world/preview_arrival.json'):
+            self.assertFalse(bc.production_path('games/luma3d/'+name))
+
+    def test_game_header_change_invalidates_both_profile_results(self):
+        name = 'games/luma3d/include/luma3d_game.h'
+        self.names.append(name)
+        self.write(name, 'original interface')
+        catalog = json.loads((self.root/bc.CATALOG).read_text())
+        catalog['files'][name] = dict(owner='shared', kind='source', prodock_commit_sha256=None)
+        self.write(bc.CATALOG, json.dumps(catalog))
+        self.stamp()
+        self.write(name, 'changed interface')
+        for board in ('prodock', 'neo'):
+            with self.assertRaises(ValueError):
+                bc.before_build(board, candidate=True, root=self.root)
+
+    def test_shared_cloud_resources_are_production_inputs(self):
+        for name in ('cloud_background.S', 'cloud_400.rgb565', 'cloud_640.rgb565'):
+            with self.subTest(name=name):
+                self.assertTrue(bc.production_path('games/luma3d/assets/' + name))
+
+    def test_cloud_byte_changes_invalidate_both_boards(self):
+        # Exercise real git discovery, including untracked binary link inputs.
+        # The live game assets stay untouched: each mutation is in this fixture.
+        self.mock.stop()
+        subprocess.run(['git', 'init', '-q'], cwd=self.root, capture_output=True, check=True)
+        names = ['games/luma3d/assets/' + name for name in
+                 ('cloud_background.S', 'cloud_400.rgb565', 'cloud_640.rgb565')]
+        catalog = json.loads((self.root / bc.CATALOG).read_text())
+        for name in names:
+            self.write(name, 'initial resource bytes')
+            catalog['files'][name] = dict(owner='shared', kind='source', prodock_commit_sha256=None)
+        self.write(bc.CATALOG, json.dumps(catalog))
+        self.assertTrue(set(names).issubset(bc.discover(self.root)))
+        for name in names:
+            with self.subTest(name=name):
+                self.stamp()
+                for board in ('neo', 'prodock'):
+                    bc.before_build(board, candidate=True, root=self.root)
+                asset = self.root / name
+                asset.write_bytes(asset.read_bytes() + b'\x01')
+                for board in ('neo', 'prodock'):
+                    with self.assertRaisesRegex(ValueError, 'stale'):
+                        bc.before_build(board, candidate=True, root=self.root)
 
     def test_unknown_deleted_and_symlinked_source_rejected(self):
         self.names.append('tang/rtl/new.v')

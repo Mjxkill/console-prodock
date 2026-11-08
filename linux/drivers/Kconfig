@@ -9,6 +9,15 @@ config PRODOCK
     help
       ATCSPI200 SPI/MMC and C37 GPU with fbdev and exclusive accelerator API.
       No competing firmware runs while Linux owns the peripherals.
+config PRODOCK_SPI_DMA
+    bool "Pro Dock native SPI DMA"
+    depends on PRODOCK && RISCV_SBI
+    default y
+    help
+      Reserve the native ATCDMAC300 for SPI. Transfers of at least 16 bytes
+      use private DMA buffers; smaller tails use PIO. Requires the named DMA
+      DT resource and Pro Dock whole-L1D SBI cache ABI. Probe fails if either
+      is unavailable. Disabling this option selects the PIO-only driver.
 config PRODOCK_KUNIT_TEST
     bool "Pro Dock GPU memory boundary tests"
     depends on PRODOCK && KUNIT

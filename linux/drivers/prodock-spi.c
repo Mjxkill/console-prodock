@@ -8,12 +8,19 @@
 #include <linux/property.h>
 #include <linux/spi/spi.h>
 #include "prodock-spi-pio.h"
+#ifdef CONFIG_PRODOCK_SPI_DMA
+#include <linux/slab.h>
+#include "dma-probe.h"
+#endif
 
 struct prodock_spi {
     struct atcspi200 engine;
     void __iomem *gpio;
     unsigned int configured_hz;
     int setup_error;
+#ifdef CONFIG_PRODOCK_SPI_DMA
+    struct prodock_dma_ctx *dma;
+#endif
 };
 
 enum { GPIO_DIRECTION = 0x28, GPIO_CLEAR = 0x2c, GPIO_SET = 0x30 };
@@ -31,6 +38,12 @@ static void prodock_error(struct spi_controller *ctlr, struct spi_message *msg)
     struct prodock_spi *s = spi_controller_get_devdata(ctlr);
     int ret;
 
+#ifdef CONFIG_PRODOCK_SPI_DMA
+    if (!prodock_dma_recover_allowed(s->dma)) {
+        dev_err(&ctlr->dev, "SPI recovery refused: DMA ownership uncertain\n");
+        return;
+    }
+#endif
     writel(1, s->gpio + GPIO_SET);
     ret = atcspi200_recover(&s->engine);
     if (ret)
@@ -46,8 +59,21 @@ static int prodock_setup(struct spi_device *spi)
      * It also calls setup just to release CS: keep that path free of MMIO.
      * The SPI core holds io_mutex, excluding an active transfer here.
      */
+#ifdef CONFIG_PRODOCK_SPI_DMA
+    /* Cached setup/CS-release checks software ownership only. No register
+     * reads are needed when the valid configured frequency is unchanged. */
+    if (!s->engine.ready || !s->dma->dma.ready || s->dma->dma.poisoned)
+        return s->setup_error = -EIO;
+    if (s->dma->pages.published)
+        return s->setup_error = -EBUSY;
+#endif
     if (s->configured_hz == spi->max_speed_hz && !s->setup_error)
         return 0;
+#ifdef CONFIG_PRODOCK_SPI_DMA
+    s->setup_error = prodock_dma_idle(s->dma);
+    if (s->setup_error)
+        return s->setup_error;
+#endif
     s->setup_error = atcspi200_set_speed(&s->engine, spi->max_speed_hz);
     if (!s->setup_error)
         s->configured_hz = spi->max_speed_hz;
@@ -69,8 +95,13 @@ static int prodock_transfer(struct spi_controller *ctlr, struct spi_device *spi,
      * Per-transfer clock overrides are not supported by this adapter.
      */
     xfer->effective_speed_hz = s->engine.actual_hz;
+#ifdef CONFIG_PRODOCK_SPI_DMA
+    return prodock_spi_dma_transfer(&s->dma->dma, &s->engine,
+                                    xfer->tx_buf, xfer->rx_buf, xfer->len);
+#else
     return SPI_Master_send_receive(&s->engine, xfer->tx_buf, xfer->rx_buf,
                                    xfer->len);
+#endif
 }
 
 static int prodock_spi_probe(struct platform_device *pdev)
@@ -85,23 +116,58 @@ static int prodock_spi_probe(struct platform_device *pdev)
     if (!ctlr)
         return -ENOMEM;
     s = spi_controller_get_devdata(ctlr);
+#ifdef CONFIG_PRODOCK_SPI_DMA
+    /* Reserve DMA before any SPI reset or GPIO programming. Disabled config
+     * is explicit PIO-only; enabled config has no missing-resource fallback. */
+    s->dma = kzalloc(sizeof(*s->dma), GFP_KERNEL);
+    if (!s->dma)
+        return -ENOMEM;
+    ret = prodock_dma_claim(s->dma, pdev);
+    if (ret) {
+        kfree(s->dma);
+        s->dma = NULL;
+        return ret;
+    }
+    ret = prodock_dma_idle(s->dma);
+    if (ret)
+        goto fail;
+#endif
     base = devm_platform_ioremap_resource(pdev, 0);
-    if (IS_ERR(base))
-        return PTR_ERR(base);
+    if (IS_ERR(base)) {
+        ret = PTR_ERR(base);
+        goto fail;
+    }
     s->gpio = devm_platform_ioremap_resource(pdev, 1);
-    if (IS_ERR(s->gpio))
-        return PTR_ERR(s->gpio);
+    if (IS_ERR(s->gpio)) {
+        ret = PTR_ERR(s->gpio);
+        goto fail;
+    }
     ret = device_property_read_u32(&pdev->dev, "clock-frequency", &clock_hz);
-    if (ret || clock_hz != 80000000)
-        return -EINVAL;
+    if (ret || clock_hz != 80000000) {
+        ret = -EINVAL;
+        goto fail;
+    }
 
     writel(1, s->gpio + GPIO_SET);
     writel(readl(s->gpio + GPIO_DIRECTION) | 1, s->gpio + GPIO_DIRECTION);
     ret = atcspi200_init(&s->engine, (void __force *)base, clock_hz, 400000);
     if (ret)
-        return ret;
+        goto fail;
     s->configured_hz = 400000;
 
+#ifdef CONFIG_PRODOCK_SPI_DMA
+    {
+        struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+
+        if (!res || res->start > 0xffffffffULL) {
+            ret = -EINVAL;
+            goto fail;
+        }
+        ret = prodock_dma_prepare(s->dma, base, (unsigned int)res->start);
+        if (ret)
+            goto fail;
+    }
+#endif
     ctlr->num_chipselect = 1;
     ctlr->dev.of_node = pdev->dev.of_node;
     ctlr->mode_bits = SPI_CS_HIGH;
@@ -112,7 +178,16 @@ static int prodock_spi_probe(struct platform_device *pdev)
     ctlr->set_cs = prodock_cs;
     ctlr->transfer_one = prodock_transfer;
     ctlr->handle_err = prodock_error;
-    return devm_spi_register_controller(&pdev->dev, ctlr);
+    ret = devm_spi_register_controller(&pdev->dev, ctlr);
+    if (!ret)
+        return 0;
+fail:
+#ifdef CONFIG_PRODOCK_SPI_DMA
+    /* Keep the original error. An unsafe DMA owner keeps every resource. */
+    if (prodock_dma_release_idle(s->dma))
+        dev_err(&pdev->dev, "SPI DMA resources retained after probe failure\n");
+#endif
+    return ret;
 }
 
 static const struct of_device_id prodock_spi_match[] = {

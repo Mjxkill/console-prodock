@@ -16,6 +16,7 @@ import random
 import re
 import struct
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parents[1]
@@ -689,6 +690,8 @@ def oracle_queries(lib):
 
 def main():
     global ROOT, REPO
+    sys.path.insert(0,str(ROOT/'tools'))
+    from asset_sources import world_sources, world_inputs
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--source-repo', type=Path,
@@ -704,8 +707,9 @@ def main():
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     paths = [ROOT / p for p in ['src/render.c', 'src/main.c', 'src/world.c', 'src/game.c',
-        'include/luma3d_render.h', 'include/luma3d_game.h', 'world/generated.h', 'world/data.c',
+        'include/luma3d_render.h', 'include/luma3d_game.h', 'world/generated.h',
         'world/scene.json', 'world/heightfield.json', 'world/meshes.json']]
+    paths += world_inputs(ROOT)
     if (ROOT/'world/export_c.py').exists():
         paths += [ROOT/'world/export_c.py']
     if (ROOT/'world/billboard_assets.h').exists():
@@ -722,7 +726,7 @@ def main():
     (out / 'queries.c').write_text(QUERY)
     include = ['-I'+str(ROOT / p) for p in ['include', 'world', 'src']]
     include += ['-I'+str(REPO / p) for p in ['fw_console', 'linux/drivers']]
-    flags = ['-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation',
+    flags = ['-Wa,-I,'+str(ROOT), '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation',
              '-ffp-contract=off', '-ffunction-sections', '-fdata-sections', *include]
 
     def run(name, command):
@@ -733,7 +737,7 @@ def main():
         result.check_returncode()
 
     try:
-        common = [ROOT/'src/game.c', ROOT/'src/world.c', ROOT/'world/data.c']
+        common = [ROOT/'src/game.c', ROOT/'src/world.c', *world_sources(ROOT)]
         run('build', ['cc', *flags, '-fsanitize=address,undefined', out/'harness.c', *common,
             REPO/'fw_console/gpu_v1.c', REPO/'fw_console/gpu_geometry.c', '-Wl,--gc-sections',
             *['-Wl,--wrap='+x for x in ['open', 'close', 'mmap', 'munmap', 'ioctl']], '-lm', '-o', out/'harness'])
@@ -744,7 +748,7 @@ def main():
                 'reason': 'Explicit frozen-candidate renderer-only scope; terrain agreement is not qualified'}
         else:
             run('queries_build', ['cc', *flags, '-shared', '-fPIC', out/'queries.c', ROOT/'src/world.c',
-                                  ROOT/'world/data.c', '-lm', '-o', out/'queries.so'])
+                                  *world_sources(ROOT), '-lm', '-o', out/'queries.so'])
             report['production_json_oracle'] = oracle_queries(ctypes.CDLL(str(out/'queries.so')))
         report['inputs_stable'] = inputs == {str(p.relative_to(REPO)): sha(p) for p in paths}
         assert report['inputs_stable'], 'Sources changed during verification; rerun in a new output directory'

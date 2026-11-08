@@ -1,0 +1,157 @@
+#!/bin/sh
+# prodock-autostart - one-shot Pro Dock game autostart hook.
+# Runs once in the foreground before the normal terminal.  It never retries
+# mounts, respawns, formats or writes the SD card.  Only the fixed game is
+# launched with --full-tour.  Command statuses propagate; validation errors use
+# 1; intentional profile/kernel opt-outs return 0.  The profile is parsed,
+# never sourced.  Mount identity is checked field by field and a foreign,
+# duplicate or unsafe mount is refused and never unmounted.
+#
+# Requires sh builtins plus cat, mkdir, mount, umount and sha256sum.
+
+SD_ROOT='/mnt/sd'
+SD_PARTITION='/dev/mmcblk0p1'
+SD_DISK='/dev/mmcblk0'
+CMDLINE='/proc/cmdline'
+MOUNTS='/proc/mounts'
+PROFILE='/etc/console-autostart'
+GAME_NAME='LUMA3D.ELF'
+GAME_DIR="$SD_ROOT/PRODOCK"
+GAME_PATH="$GAME_DIR/$GAME_NAME"
+GAME_SHA="$GAME_DIR/GAME.SHA"
+OPT_OUT_TOKEN='prodock.autoplay=0'
+SELFTEST_TOKEN='prodock.selftest=1'
+
+mounted_by_us=0
+say() { echo "PRODOCK_AUTOSTART: $*"; }
+
+# Cleanup iff this invocation mounted SD.  A cleanup failure is reported and
+# only becomes the result when the primary status was success.
+finish() {
+    finish_status=$1; shift
+    [ "$#" -gt 0 ] && say "$*"
+    if [ "$mounted_by_us" = 1 ]; then
+        say "unmounting $SD_ROOT"
+        umount "$SD_ROOT"; cleanup_status=$?
+        mounted_by_us=0
+        if [ "$cleanup_status" -ne 0 ]; then
+            say "cleanup failed with status $cleanup_status"
+            [ "$finish_status" -eq 0 ] && finish_status=$cleanup_status
+        else
+            say "SD card unmounted"
+        fi
+    fi
+    exit "$finish_status"
+}
+
+# 1. Opt-in profile: exactly profile=prodock then enabled=0 or enabled=1.
+#    Missing, unreadable, malformed, duplicate or extra lines are error 1.
+if ! cat "$PROFILE" >/dev/null 2>&1; then
+    say "opt-in profile missing or unreadable: $PROFILE"; exit 1
+fi
+profile_lines=0; profile_first=; profile_second=; profile_bad=0
+while IFS= read -r profile_line || [ -n "$profile_line" ]; do
+    profile_lines=$((profile_lines + 1))
+    case "$profile_lines" in
+        1) profile_first=$profile_line ;;
+        2) profile_second=$profile_line ;;
+        *) profile_bad=1 ;;
+    esac
+done < "$PROFILE"
+if [ "$profile_lines" -ne 2 ] || [ "$profile_bad" -ne 0 ] || \
+   [ "$profile_first" != 'profile=prodock' ]; then
+    say 'invalid opt-in profile, refusing to mount or launch'; exit 1
+fi
+case "$profile_second" in
+    enabled=0) say 'disabled by /etc/console-autostart'; exit 0 ;;
+    enabled=1) ;;
+    *) say 'invalid opt-in profile, refusing to mount or launch'; exit 1 ;;
+esac
+
+# 2. Exact whitespace-separated kernel opt-out/selftest tokens skip with 0.
+#    An unreadable command line is an error.
+cmdline=$(cat "$CMDLINE" 2>/dev/null); cmdline_status=$?
+if [ "$cmdline_status" -ne 0 ]; then
+    say "cannot read kernel command line: $CMDLINE"; exit 1
+fi
+opt_out=0; selftest_mode=0; set -f
+for cmd_token in $cmdline; do
+    [ "$cmd_token" = "$OPT_OUT_TOKEN" ] && opt_out=1
+    [ "$cmd_token" = "$SELFTEST_TOKEN" ] && selftest_mode=1
+done
+set +f
+[ "$opt_out" = 1 ] && { say 'disabled by the prodock.autoplay=0 kernel token'; exit 0; }
+[ "$selftest_mode" = 1 ] && { say 'disabled by the prodock.selftest=1 kernel token'; exit 0; }
+
+# 3. Inspect /proc/mounts.  Only one exact /mnt/sd entry is allowed, and it is
+#    reusable only as vfat,ro from the SD disk/partition without rw/noexec.
+if ! cat "$MOUNTS" >/dev/null 2>&1; then
+    say "cannot read mount table: $MOUNTS"; exit 1
+fi
+mount_count=0; mount_state='unmounted'; set -f
+while IFS= read -r mount_line || [ -n "$mount_line" ]; do
+    [ -n "$mount_line" ] || continue
+    set -- $mount_line
+    [ "$#" -ge 4 ] || continue
+    [ "$2" = "$SD_ROOT" ] || continue
+    mount_count=$((mount_count + 1))
+    if [ "$mount_count" -gt 1 ]; then mount_state='duplicate'; break; fi
+    mount_source=$1; mount_type=$3; mount_opts=$4
+    mount_state='foreign'
+    case "$mount_source" in "$SD_PARTITION"|"$SD_DISK") ;; *) continue ;; esac
+    [ "$mount_type" = 'vfat' ] || continue
+    case ",$mount_opts," in *,ro,*) ;; *) continue ;; esac
+    case ",$mount_opts," in *,rw,*|*,noexec,*) continue ;; esac
+    mount_state='reused'
+done < "$MOUNTS"
+set +f
+if [ "$mount_state" = 'duplicate' ] || [ "$mount_state" = 'foreign' ]; then
+    say "refusing unsafe, foreign or duplicate mount at $SD_ROOT"; exit 1
+fi
+
+# 4. Reuse the exact mount, or make exactly one attempt on the chosen layout:
+#    partition when /dev/mmcblk0p1 exists, otherwise the whole disk.
+if [ "$mount_state" = 'reused' ]; then
+    say "reusing existing read-only SD mount at $SD_ROOT"
+else
+    if [ -e "$SD_PARTITION" ]; then mount_device=$SD_PARTITION; else mount_device=$SD_DISK; fi
+    if [ ! -e "$mount_device" ]; then say "SD device not found: $mount_device"; exit 1; fi
+    mkdir -p "$SD_ROOT"; mkdir_status=$?
+    if [ "$mkdir_status" -ne 0 ]; then
+        say "cannot create mount point $SD_ROOT (status $mkdir_status)"; exit "$mkdir_status"
+    fi
+    say "mounting $mount_device at $SD_ROOT read only"
+    mount -t vfat -o ro,exec "$mount_device" "$SD_ROOT"; mount_status=$?
+    if [ "$mount_status" -ne 0 ]; then say "mount failed with status $mount_status"; exit "$mount_status"; fi
+    mounted_by_us=1
+fi
+
+# 5. Fixed game path, executable, hash tool and one canonical checksum line.
+if [ ! -f "$GAME_PATH" ]; then finish 1 "game not found: $GAME_PATH"; fi
+if [ ! -x "$GAME_PATH" ]; then finish 1 "game is not executable: $GAME_PATH"; fi
+if ! command -v sha256sum >/dev/null 2>&1; then finish 1 'sha256sum is missing, refusing to start the game'; fi
+if ! cat "$GAME_SHA" >/dev/null 2>&1; then finish 1 "checksum file missing or unreadable: $GAME_SHA"; fi
+exec 3< "$GAME_SHA"
+IFS= read -r sha_line <&3; sha_read_status=$?
+IFS= read -r sha_extra <&3; sha_extra_status=$?
+exec 3<&-
+sha_bad=0
+if [ "$sha_read_status" -ne 0 ] || [ "$sha_extra_status" -eq 0 ] || [ -n "$sha_extra" ]; then sha_bad=1; fi
+case "$sha_line" in *'  '"$GAME_NAME") ;; *) sha_bad=1 ;; esac
+sha_digest=${sha_line%  $GAME_NAME}
+[ "$sha_line" = "$sha_digest  $GAME_NAME" ] || sha_bad=1
+[ "${#sha_digest}" -eq 64 ] || sha_bad=1
+case "$sha_digest" in *[!0123456789abcdef]*) sha_bad=1 ;; esac
+if [ "$sha_bad" -ne 0 ]; then finish 1 "checksum file is not canonical: $GAME_SHA"; fi
+
+# 6. Hash command failure propagates even if stdout looks correct.
+actual_line=$(sha256sum "$GAME_PATH"); hash_status=$?
+if [ "$hash_status" -ne 0 ]; then finish "$hash_status" "sha256sum failed with status $hash_status"; fi
+actual_digest=${actual_line%% *}
+if [ "$actual_digest" != "$sha_digest" ]; then finish 1 "checksum mismatch for $GAME_NAME"; fi
+
+# 7. Launch once in the foreground; preserve the game status.
+say "starting $GAME_NAME --full-tour"
+"$GAME_PATH" --full-tour; game_status=$?
+if [ "$game_status" -ne 0 ]; then finish "$game_status" "game exited with status $game_status"; fi
+finish 0 "$GAME_NAME finished, returning to the terminal"

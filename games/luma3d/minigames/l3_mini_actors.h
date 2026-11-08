@@ -18,4 +18,7 @@ typedef struct L3MiniActors {
      * Render interpolation is cosmetic and must never feed the engine state. */
 } L3MiniActors;
 int l3_mini_actors(const L3MiniState *state,L3MiniActors *actors);
+/* Complete floor under actors, CELL_EMPTY/WALL/PELLET/POWER, row stride20.
+ * Read-only and transactional; no dependency on the serialized private layout. */
+int l3_mini_maze_floor(const L3MiniState *state,uint8_t cells[400]);
 #endif

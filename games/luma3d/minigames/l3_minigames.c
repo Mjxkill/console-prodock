@@ -1,3 +1,4 @@
+#include "l3_mini_trace.h"
 #include "l3_minigames.h"
 #include "l3_mini_actors.h"
 
@@ -320,28 +321,49 @@ static void maze_reset_actors(L3MiniState *s)
     s->data[EX0]=6;s->data[EY0]=5;s->data[EX1]=11;s->data[EY1]=9;
     s->data[TIMER]=0;s->data[ETIMER]=0;s->data[AUXCOUNT]=120;
 }
-static void maze_eat(L3MiniState *s)
+static void maze_event(L3MiniTrace *trace,const L3MiniState *s,unsigned kind,unsigned actors,unsigned detail)
+{
+    if(!trace)return;
+    if(trace->event_count>=L3_MAZE_TRACE_EVENTS){trace->event_overflow++;return;}
+    L3MazeEvent *e=&trace->events[trace->event_count++];memset(e,0,sizeof *e);
+    e->kind=(uint8_t)kind;e->actor_mask=(uint8_t)actors;e->x=(uint8_t)s->data[CX];e->y=(uint8_t)s->data[CY];e->tick=(uint8_t)trace->tick;e->detail=(uint8_t)detail;
+    const unsigned x[]={CX,EX0,EX1},y[]={CY,EY0,EY1};
+    for(unsigned i=0;i<3;i++){e->actor_x[i]=e->respawn_x[i]=(uint8_t)s->data[x[i]];e->actor_y[i]=e->respawn_y[i]=(uint8_t)s->data[y[i]];}
+}
+static void maze_event_respawn(L3MiniTrace *trace,const L3MiniState *s)
+{
+    if(!trace||!trace->event_count||trace->event_overflow)return;
+    L3MazeEvent *e=&trace->events[trace->event_count-1];const unsigned x[]={CX,EX0,EX1},y[]={CY,EY0,EY1};
+    for(unsigned i=0;i<3;i++){e->respawn_x[i]=(uint8_t)s->data[x[i]];e->respawn_y[i]=(uint8_t)s->data[y[i]];}
+}
+static void maze_eat(L3MiniState *s,L3MiniTrace *trace)
 {
     unsigned q=at(s->data[CX],s->data[CY]),v=s->board[q];
     if (v==2 || v==3) {
+        maze_event(trace,s,L3_MAZE_COLLECT,1,v);
         s->board[q]=0; ++s->data[COUNT];
         s->meta[SCORE]=add_sat(s->meta[SCORE],v==3?50u:10u);
         if (v==3) s->data[POWER]=300;
         if (s->data[COUNT]==s->meta[GOAL]) finish(s,L3_MINI_WON);
     }
 }
-static void maze_contact(L3MiniState *s)
+static void maze_contact(L3MiniState *s,L3MiniTrace *trace)
 {
     unsigned e;
     if (s->meta[ST]!=L3_MINI_RUNNING) return;
     for (e=0;e<2;++e) if (s->data[CX]==s->data[EX0+2u*e] && s->data[CY]==s->data[EY0+2u*e]) {
         if (s->data[POWER]) {
+            maze_event(trace,s,L3_MAZE_CONTACT_POWER,2u<<e,0);
+            if(trace)trace->maze_warp_mask|=2u<<e;
             s->data[EX0+2u*e]= e ? 11 : 6;
             s->data[EY0+2u*e]= e ? 9 : 5;
+            maze_event_respawn(trace,s);
             /* Respawn cannot repeatedly award points if an actor waits there. */
         } else if (!s->data[AUXCOUNT]) {
-            if (--s->data[LIVES]==0) { finish(s,L3_MINI_LOST);return; }
-            maze_reset_actors(s);return;
+            if (--s->data[LIVES]==0) { maze_event(trace,s,L3_MAZE_CONTACT_LOST,7,2u<<e);finish(s,L3_MINI_LOST);return; }
+            maze_event(trace,s,L3_MAZE_CONTACT_DEATH,7,2u<<e);
+            if(trace)trace->maze_warp_mask|=7u;
+            maze_reset_actors(s);maze_event_respawn(trace,s);return;
         }
     }
 }
@@ -361,7 +383,7 @@ static void maze_distances(const L3MiniState *s,unsigned start,uint16_t *dist)
         }
     }
 }
-static void maze_enemies(L3MiniState *s)
+static void maze_enemies(L3MiniState *s,L3MiniTrace *trace)
 {
     uint16_t dist[400];unsigned e;
     maze_distances(s,at(s->data[CX],s->data[CY]),dist);
@@ -376,9 +398,9 @@ static void maze_enemies(L3MiniState *s)
         }
         if(best<4){s->data[EX0+2u*e]=(unsigned)((int)ex+dx[best]);s->data[EY0+2u*e]=(unsigned)((int)ey+dy[best]);}
     }
-    maze_contact(s);
+    maze_contact(s,trace);
 }
-static void maze_tick(L3MiniState *s)
+static void maze_tick(L3MiniState *s,L3MiniTrace *trace)
 {
     if(s->data[POWER])--s->data[POWER];
     if(s->data[AUXCOUNT])--s->data[AUXCOUNT];
@@ -389,10 +411,10 @@ static void maze_tick(L3MiniState *s)
         if(d<4 && maze_open(s,(int)s->data[CX]+dx[d],(int)s->data[CY]+dy[d])) {
             s->data[CX]=(unsigned)((int)s->data[CX]+dx[d]);s->data[CY]=(unsigned)((int)s->data[CY]+dy[d]);
             s->meta[MOVES]=add_sat(s->meta[MOVES],1);
-            maze_eat(s);maze_contact(s);
+            maze_eat(s,trace);maze_contact(s,trace);
         }
     }
-    if(s->meta[ST]==L3_MINI_RUNNING && ++s->data[ETIMER]==14) {s->data[ETIMER]=0;maze_enemies(s);}
+    if(s->meta[ST]==L3_MINI_RUNNING && ++s->data[ETIMER]==14) {s->data[ETIMER]=0;maze_enemies(s,trace);}
 }
 
 int l3_mini_init(L3MiniState *state,L3MiniKind kind,uint32_t seed)
@@ -423,7 +445,7 @@ int l3_mini_init(L3MiniState *state,L3MiniKind kind,uint32_t seed)
             unsigned v=maze[y][x]=='#'?1u:(maze[y][x]=='o'?3u:2u);
             s.board[at(x,y)]=(uint8_t)v;if(v>=2)++s.meta[GOAL];
         }
-        maze_reset_actors(&s);maze_eat(&s);break;
+        maze_reset_actors(&s);maze_eat(&s,NULL);break;
     default:return 0;
     }
     *state=s;return 1;
@@ -462,8 +484,9 @@ static void input(L3MiniState *s,uint32_t pressed,uint32_t held)
     }
 }
 
-uint32_t l3_mini_step(L3MiniState *s,uint32_t pressed,uint32_t held,uint32_t dt_ms)
+uint32_t l3_mini_step_trace(L3MiniState *s,uint32_t pressed,uint32_t held,uint32_t dt_ms,L3MiniTrace *trace)
 {
+    if(trace)memset(trace,0,sizeof *trace);
     uint32_t oldstatus,phase,n,i;
     if(!l3_mini_validate(s) || ((pressed|held)&~L3_MINI_INPUT_MASK))return L3_MINI_EVENT_INVALID;
     if(pressed&L3_MINI_BACK)return L3_MINI_EVENT_EXIT;
@@ -472,17 +495,22 @@ uint32_t l3_mini_step(L3MiniState *s,uint32_t pressed,uint32_t held,uint32_t dt_
     input(s,pressed,held);
     if(dt_ms>L3_MINI_MAX_DT_MS)dt_ms=L3_MINI_MAX_DT_MS;
     phase=s->meta[PHASE]+60u*dt_ms;n=phase/1000u;
+    if(trace)trace->ticks=n;
     if(s->meta[ST]==L3_MINI_RUNNING)s->meta[PHASE]=phase%1000u;
     for(i=0;i<n && s->meta[ST]==L3_MINI_RUNNING;++i) {
+        if(trace)trace->tick=i;
         s->meta[TICKS]=add_sat(s->meta[TICKS],1);
         if(s->meta[K]==L3_MINI_BLOCKS) {
             unsigned period=(held&L3_MINI_DOWN)?3u:30u;
             if(++s->data[TIMER]>=period){s->data[TIMER]=0;blocks_down(s);}
-        } else if(s->meta[K]==L3_MINI_MAZE)maze_tick(s);
+        } else if(s->meta[K]==L3_MINI_MAZE)maze_tick(s,trace);
     }
     if(s->meta[ST]!=oldstatus)return L3_MINI_EVENT_CHANGED|(s->meta[ST]==L3_MINI_WON?L3_MINI_EVENT_WON:L3_MINI_EVENT_LOST);
     return (pressed || held || dt_ms)?L3_MINI_EVENT_CHANGED:0;
 }
+
+uint32_t l3_mini_step(L3MiniState *s,uint32_t pressed,uint32_t held,uint32_t dt_ms)
+{ return l3_mini_step_trace(s,pressed,held,dt_ms,NULL); }
 
 /* Validation checks canonical padding, dimensions, ranges and game invariants.
  * Saved data is not trusted merely because its checksum matches. */
@@ -773,4 +801,15 @@ int l3_mini_actors(const L3MiniState *s,L3MiniActors *out)
         actor->x256=(uint16_t)(x*256u+128u);actor->y256=(uint16_t)(y*256u+128u);
     }
     *out=a;return 1;
+}
+
+int l3_mini_maze_floor(const L3MiniState *s,uint8_t cells[400])
+{
+    if(!cells || !l3_mini_validate(s) || s->meta[K]!=L3_MINI_MAZE)return 0;
+    uint8_t result[400]={0};
+    for(unsigned y=0;y<s->meta[H];y++)for(unsigned x=0;x<s->meta[W];x++){
+        unsigned q=at(x,y),v=s->board[q];
+        result[q]=(uint8_t)(v==1?L3_MINI_CELL_WALL:v==2?L3_MINI_CELL_PELLET:v==3?L3_MINI_CELL_POWER:L3_MINI_CELL_EMPTY);
+    }
+    memcpy(cells,result,sizeof result);return 1;
 }

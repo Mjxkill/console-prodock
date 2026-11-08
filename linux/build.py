@@ -25,6 +25,13 @@ TC = TOOLS / SOURCES['toolchain']['directory'] / 'bin/riscv32-buildroot-linux-mu
 JOBS = os.environ.get('JOBS', '4')
 USER_TC = BUILD / 'userbin/riscv32-prodock-linux-'
 
+# The maintained profiles are the only accepted autostart inputs.  Pro Dock
+# enables the hook; Neo keeps the common hook installed but disabled.
+AUTOSTART_PROFILES = {
+    'prodock': 'profile=prodock\nenabled=1\n',
+    'neo': 'profile=prodock\nenabled=0\n',
+}
+
 
 def run(args, **kwargs):
     print('+', ' '.join(map(str, args)), flush=True)
@@ -86,7 +93,22 @@ def append_once(path, text):
         path.write_text(original + text)
 
 
+def autostart_profile():
+    """Return the validated BOARD-specific autostart profile path."""
+    if BOARD not in AUTOSTART_PROFILES:
+        raise ValueError('Unknown CONSOLE_BOARD for autostart profile: ' + str(BOARD))
+    path = HERE / 'configs/autostart' / BOARD
+    if not path.is_file():
+        raise ValueError('Missing autostart profile: ' + str(path))
+    # Compare exact bytes: text mode would normalize CRLF and let a profile
+    # through that the shell hook later rejects.
+    if path.read_bytes() != AUTOSTART_PROFILES[BOARD].encode('ascii'):
+        raise ValueError('Malformed autostart profile: ' + str(path))
+    return path
+
+
 def rootfs():
+    profile = autostart_profile()
     musl()
     out = BUILD / 'busybox'
     out.mkdir(exist_ok=True)
@@ -104,6 +126,13 @@ def rootfs():
     run(args + [f'CONFIG_PREFIX={root}', 'install'])
     shutil.copytree(HERE / 'rootfs', root, dirs_exist_ok=True)
     (root / 'init').chmod(0o755)
+    # A board profile is an explicit build input, copied after the shared tree.
+    target = root / 'etc/console-autostart'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        target.chmod(0o644)
+    shutil.copyfile(profile, target)
+    target.chmod(0o444)
     for path in ['dev', 'proc', 'sys', 'tmp', 'run', 'mnt', 'mnt/sd']:
         (root / path).mkdir(parents=True, exist_ok=True)
     if (HERE / 'userspace/prodockctl.c').exists():

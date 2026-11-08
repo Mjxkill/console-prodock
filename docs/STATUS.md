@@ -1,6 +1,8 @@
 # Project status
 
-Updated **4 November 2026**.
+Updated **8 November 2026**. See the
+[development checkpoint](development/CHECKPOINT_20261108.md) for recent tests
+and the remaining qualification boundaries.
 
 **The Tang Mega Pro Dock runs the project's graphics demonstrations and Linux
 games. The Tang Neo port is still in development.** SD startup to Linux and the game works on Pro Dock R6, with slow loading.
@@ -46,9 +48,14 @@ share the rendering work.
 ### Installation, startup and updates
 
 Pro Dock R6 has booted from its resident loader through U-Boot and Linux on SD
-to an automatically launched game. Boot is functional but slow. That recorded
-test loaded the FPGA into SRAM first; persistent FPGA flash startup is a
-separate verification. See [the selected releases](RELEASES.md).
+to an automatically launched game. Boot is functional but slow. A later test
+verified persistent R6 flash programming and automatic startup from flash to
+DMA-enabled Linux on SD. A subsequent SOFT-USB installation also passed automatic
+SD game startup after a reset-only reload of the existing FPGA flash: Linux,
+the full-tour game and three advancing telemetry windows were observed without
+console commands. A physical power cycle remains to be tested. See
+[the startup record](development/PRODOCK_AUTOPLAY_20261108.md) and
+[the selected releases](RELEASES.md).
 
 SOFT-USB is intended for both the terminal and software transfers. The terminal
 exists; the complete game/kernel installation and update workflow is unfinished.

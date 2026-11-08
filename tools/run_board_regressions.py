@@ -36,6 +36,9 @@ def commands(out):
         ('spi_uboot', [py, 'linux/tests/test_spi_uboot.py', '--out', str(out/'spi_uboot.json')]),
         ('spi_linux', [py, 'linux/tests/test_spi_linux.py', '--out', str(out/'spi_linux.json')]),
         ('mmc_spi_init', [py, 'linux/tests/test_mmc_spi_init.py', '--out', str(out/'mmc_spi_init.json')]),
+        ('spi_dma_core', [py, 'linux/tests/test_spi_dma_core.py']),
+        ('spi_dma_linux', [py, 'linux/tests/test_spi_dma_linux.py']),
+        ('spi_dma_uboot', [py, 'linux/tests/test_spi_uboot_dma.py']),
     ]
 
 

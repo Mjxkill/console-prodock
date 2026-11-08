@@ -29,6 +29,8 @@ timing report and limitations when reproducing it.
 | R6 ROM → U-Boot on SD → Linux on SD → game | Linux console, game graphics-ready marker and game telemetry observed on 30 October | Boot is functional, but slow. The FPGA had been loaded into SRAM; this was not a flash power-cycle qualification. |
 | R6 + Linux + published MAZE executable | Game started on 3 November; four telemetry windows of 5.55, 13.36, 32.91 and 28.12 FPS | These are separate windows, not an average or a guaranteed frame rate. See the [test record](../TESTS/prodock_game_restore_20261103/TEST_RECORD.md). |
 | R6 SOFT-USB | Fresh 480 Mbit/s USB enumeration and console communication recorded | USB signalling speed is not the measured application-transfer throughput. |
+| R6 in persistent FPGA flash → DMA-enabled U-Boot/Linux on SD | Flash write, complete 16 MiB readback, automatic reload and Linux shell passed on 8 November | [Exact test record](development/PRODOCK_FLASH_20261108.md). Game autostart disabled in this image; physical power cycle not performed. |
+| Existing R6 flash → SD Linux → automatic full-tour game | SOFT-USB installation, SD readback, reset-only startup and three advancing game windows passed on 8 November | [Exact test record](development/PRODOCK_AUTOPLAY_20261108.md). No console command or CPU debugger used for startup; physical power cycle not performed. This development package is distinct from the downloads below. |
 
 The October SD observation belongs to its original software package. The
 November MAZE test used a separate Linux RAM package. Do not combine these
@@ -109,9 +111,9 @@ openFPGALoader --usb-serial-num "$FPGA_SERIAL" -b tangmega138k \
 ```
 
 Use the FPGA programmer serial from the scan. Flash programming replaces the board's previous startup image.
-The syntax above is checked, but a successful R6 flash write/readback followed
-by a cold SD boot is a separate acceptance test; the cited SRAM test does not
-claim that result. The Neo diagnostic uses board selector `tangconsole` and
+R6 flash programming, full readback and startup after a flash reload passed on
+8 November; see the [test record](development/PRODOCK_FLASH_20261108.md). A physical
+power cycle remains a separate check. The Neo diagnostic uses board selector `tangconsole` and
 its own image and programmer serial.
 
 ## Rebuild the selected version

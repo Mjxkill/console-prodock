@@ -38,7 +38,9 @@
 	};
 	sdspi: spi@f0f00000 {
 		compatible = "mjx,prodock-atcspi200";
-		reg = <0xf0f00000 0x100>, <0xf0700000 0x100>;
+		reg = <0xf0f00000 0x100>, <0xf0700000 0x100>,
+		      <0xf0c00000 0x1000>;
+		reg-names = "spi", "gpio", "dma";
 		#address-cells = <1>; #size-cells = <0>;
 		sdcard: mmc@0 { compatible = "mmc-spi-slot"; reg = <0>;
 			spi-max-frequency = <20000000>; };

@@ -1,4 +1,11 @@
+#include "luma3d_amber.h"
+#include "luma3d_activities.h"
 #include "luma3d_game.h"
+#include "luma3d_workshop.h"
+#include "luma3d_village.h"
+#include "luma3d_garden.h"
+#include "luma3d_celestial.h"
+/* LUMA3D VILLAGE V6: fresh optional quest beside the courier mission. */
 
 #include <math.h>
 #include <string.h>
@@ -18,10 +25,24 @@ static float approach(float v, float target, float amount) {
     return v + clampf(target-v, -amount, amount);
 }
 static float height(const L3Game *g, float x, float z) {
-    float h = g->world.height(g->world.context, x, z);
+    /* The terrain callback is read exactly once and its sample is rejected
+     * while still raw: the Amber deck combines it with fmaxf, which would
+     * otherwise mask a NaN or -Inf query into a finite lifted deck height.
+     * A nonfinite Amber result itself stays impassable (same sentinel). */
+    float raw=g->world.height(g->world.context,x,z);
+    if (!isfinite(raw)) return 100000.0f;
+    float h = l3_amber_floor(g,x,z,raw);
     return isfinite(h) ? h : 100000.0f; /* malformed query is impassable */
 }
 static int blocked(const L3Game *g, float x, float y, float z, float r, float h) {
+    if(l3_celestial_blocked(g,x,y,z,r,h))return 1;
+    if(l3_garden_blocked(g,x,y,z,r,h))return 1;
+    if(l3_amber_blocked(g,x,y,z,r,h))return 1;
+    if(!g->story.region&&l3_workshop_blocked(g,x,y,z,r,h))return 1;
+    for(unsigned i=0;i<(g->story.region?2u:3u);i++) {
+        L3Vec3 n=l3_story_site(g,g->story.region?(i?15:10):i);float dx=x-n.x,dz=z-n.z;
+        if(y+h>n.y&&y<n.y+1.7f&&dx*dx+dz*dz<(r+.28f)*(r+.28f))return 1;
+    }
     return x-r < g->world.min_x || x+r > g->world.max_x ||
            z-r < g->world.min_z || z+r > g->world.max_z ||
            (g->world.blocked && g->world.blocked(g->world.context,x,y,z,r,h));
@@ -45,19 +66,46 @@ static L3Vec3 camera_clip(const L3Game *g, L3Vec3 from, L3Vec3 to) {
 static void camera_update(L3Game *g, float dt, int immediate) {
     L3Camera *c=&g->camera;
     L3Vec3 target={g->player.position.x,g->player.position.y+1.35f,g->player.position.z};
+    L3Vec3 conversation={0};int talking=g->story.dialogue>=0;
+    if(talking) {
+        unsigned d=(unsigned)g->story.dialogue,n=d==0||d==3||d==7?0:d==1||d==4?1:2;
+        if(d>=14)n=L3_GARDEN_FIRST+d-14;
+        else if(d>=8)n=l3_amber_dialogue_site((int)d);
+        L3Vec3 npc=l3_story_site(g,n);float dx=npc.x-g->player.position.x,dz=npc.z-g->player.position.z;
+        float length=fmaxf(.01f,length2(dx,dz));dx/=length;dz/=length;
+        target=(L3Vec3){(npc.x+g->player.position.x)*.5f,(npc.y+g->player.position.y)*.5f+1.25f,(npc.z+g->player.position.z)*.5f};
+        conversation=(L3Vec3){target.x-dz*5.5f-dx*2,target.y+2.1f,target.z+dx*5.5f-dz*2};
+        L3Vec3 clipped=camera_clip(g,target,conversation);
+        if(length2(clipped.x-target.x,clipped.z-target.z)<3)
+            conversation=(L3Vec3){target.x+dz*5.5f-dx*2,target.y+2.1f,target.z-dx*5.5f-dz*2};
+    }
+    int puzzle=!g->story.region&&!talking&&g->camera_manual_seconds<=0&&
+        ((g->autopilot&&g->story.workshop_mode==2)||g->story.workshop_focus>0);
+    if(puzzle){target=(L3Vec3){145,29.5f,43};conversation=(L3Vec3){145,33.2f,54};}
+    if(!talking&&g->story.region&&g->story.amber_focus>0&&g->camera_manual_seconds<=0){
+        target=(L3Vec3){(g->player.position.x+244)*.5f,fmaxf(g->player.position.y,10)+1,(g->player.position.z+34)*.5f};
+        conversation=(L3Vec3){target.x-7,target.y+7,target.z+11};puzzle=1;
+    }
     float blend = immediate ? 1 : 1-expf(-9*dt);
-    c->target.x += (target.x-c->target.x)*blend;
-    c->target.y += (target.y-c->target.y)*blend;
-    c->target.z += (target.z-c->target.z)*blend;
+    /* Immediate restoration must not inherit cancellation rounding from the
+     * previous camera (for example valley versus Amber initialization). */
+    if(immediate)c->target=target;
+    else {
+        c->target.x += (target.x-c->target.x)*blend;
+        c->target.y += (target.y-c->target.y)*blend;
+        c->target.z += (target.z-c->target.z)*blend;
+    }
     /* Never let lag place the target inside a hill or behind a wall. */
     c->target=camera_clip(g,target,c->target);
     L3Vec3 desired={c->target.x-sinf(c->yaw)*cosf(c->pitch)*c->distance,
                    c->target.y+sinf(c->pitch)*c->distance,
                    c->target.z-cosf(c->yaw)*cosf(c->pitch)*c->distance};
+    if(talking||puzzle)desired=conversation;
     desired=camera_clip(g,c->target,desired);
-    L3Vec3 smooth={c->eye.x+(desired.x-c->eye.x)*blend,
-                   c->eye.y+(desired.y-c->eye.y)*blend,
-                   c->eye.z+(desired.z-c->eye.z)*blend};
+    L3Vec3 smooth=desired;
+    if(!immediate)smooth=(L3Vec3){c->eye.x+(desired.x-c->eye.x)*blend,
+                               c->eye.y+(desired.y-c->eye.y)*blend,
+                               c->eye.z+(desired.z-c->eye.z)*blend};
     c->eye=camera_clip(g,c->target,smooth);
 }
 
@@ -91,7 +139,8 @@ int l3_game_init(L3Game *g, const L3World *w, int autopilot) {
     g->autopilot=autopilot && w->route_count>1;
     g->route_direction=1;
     g->valid=1;
-    camera_update(g,0,1);
+    l3_story_init(g);l3_village_reset(g);camera_update(g,0,1);
+    l3_story_after(g);
     return 1;
 }
 
@@ -132,48 +181,56 @@ static int horizontal_try(L3Game *g, float x, float z) {
     return 1;
 }
 
-static void collect_and_interact(L3Game *g, int interact) {
+static void collect_and_interact(L3Game *g) {
     for (uint32_t i=0;i<g->world.collectible_count;++i) {
         uint32_t bit=UINT32_C(1)<<i;
         L3Vec3 a=g->world.collectibles[i], p=g->player.position;
         if (!(g->collected_mask&bit) && length2(a.x-p.x,a.z-p.z)<1.35f &&
             fabsf(a.y-p.y)<2.2f) {
             g->collected_mask|=bit;
-            ++g->collected_count;
+            ++g->collected_count;g->story.revision++;
         }
     }
-    float radius=g->world.goal_radius>0 ? g->world.goal_radius : 2.5f;
-    if (interact && g->collected_count==g->world.collectible_count &&
-        length2(g->player.position.x-g->world.goal.x,g->player.position.z-g->world.goal.z)<radius &&
-        fabsf(g->player.position.y-g->world.goal.y)<2.2f) g->objective_complete=1;
+
 }
 
 static void step(L3Game *g, L3Input in, float dt) {
     L3Player *p=&g->player;
+    int was_auto=g->autopilot;
     if ((in.pressed&L3_TOGGLE_AUTO) && g->world.route_count>1) {
         g->autopilot=!g->autopilot;
-        nearest_route(g);
+        nearest_route(g);l3_workshop_rejoin(g);l3_amber_rejoin(g);
     }
     if (fabsf(in.move_x)+fabsf(in.move_z)+fabsf(in.look_x)+fabsf(in.look_y)>.02f ||
         (in.pressed&(L3_JUMP|L3_INTERACT))) g->autopilot=0;
+    if(was_auto!=g->autopilot)g->story.revision++;
     g->camera_manual_seconds=fmaxf(0,g->camera_manual_seconds-dt);
     if (fabsf(in.look_x)+fabsf(in.look_y)>.01f) {
         g->camera.yaw=angle(g->camera.yaw-in.look_x*2.1f*dt);
         g->camera.pitch=clampf(g->camera.pitch+in.look_y*1.2f*dt,.10f,.85f);
         g->camera_manual_seconds=2.5f;
     }
+    l3_workshop_tick(g,dt);l3_amber_tick(g,dt);
+    if(l3_story_before(g,in.pressed,dt)) {
+        p->velocity=(L3Vec3){0};p->speed=0;camera_update(g,dt,0);
+        g->time+=dt;l3_story_after(g);return;
+    }
     float dx=0,dz=0, speed=(in.held&L3_SPRINT)?RUN_SPEED:WALK_SPEED;
     if (g->autopilot) {
-        L3Vec3 point=g->world.route[g->route_index];
+        L3Vec3 point=l3_story_auto_target(g);
         dx=point.x-p->position.x; dz=point.z-p->position.z;
         float dist=length2(dx,dz);
-        if (dist<.60f) {
-            route_advance(g);
-            point=g->world.route[g->route_index];
+        unsigned phase=g->story.phase;
+        int advance=(phase==1&&g->route_index<5)||(phase==2&&g->route_index<7)||
+                    (phase==3&&g->route_index<14)||phase>=4;
+        int workshop=(g->story.phase==4&&g->story.workshop_phase>0&&g->story.workshop_phase<4)||g->story.region;
+        if (dist<(workshop?.15f:.60f)&&advance) {
+            if(!l3_amber_advance(g)&&!l3_workshop_advance(g))route_advance(g);
+            point=l3_story_auto_target(g);
             dx=point.x-p->position.x; dz=point.z-p->position.z;
             dist=length2(dx,dz);
         }
-        speed=fminf(WALK_SPEED,1.8f+dist*1.5f);
+        speed=fminf(WALK_SPEED,workshop?dist*8.1f:1.8f+dist*1.5f);
         if (dist>.001f) { dx/=dist; dz/=dist; }
     } else {
         dx=-cosf(g->camera.yaw)*in.move_x+sinf(g->camera.yaw)*in.move_z;
@@ -221,7 +278,7 @@ static void step(L3Game *g, L3Input in, float dt) {
     }
     if (g->autopilot && moved<.005f) g->autopilot_stuck_seconds+=dt;
     else g->autopilot_stuck_seconds=0;
-    collect_and_interact(g,(in.pressed&L3_INTERACT)!=0 || g->autopilot);
+    collect_and_interact(g);l3_story_after(g);
     if (g->camera_manual_seconds<=0 && p->speed>.2f)
         g->camera.yaw=angle(g->camera.yaw+angle(p->yaw-g->camera.yaw)*(1-expf(-2.8f*dt)));
     camera_update(g,dt,0);
@@ -231,6 +288,9 @@ static void step(L3Game *g, L3Input in, float dt) {
 void l3_game_step(L3Game *g, const L3Input *input, float dt) {
     if (!g || !g->valid || !isfinite(dt) || dt<=0) return;
     dt=fminf(dt,.1f);
+    if(g->activities.arcade.active){l3_activity_step(g,input,dt);return;}
+    if(input&&(input->pressed&L3_INTERACT)&&g->story.nearest>=L3_ACTIVITY_FIRST_SITE&&
+       l3_activity_enter(g,(unsigned)g->story.nearest-L3_ACTIVITY_FIRST_SITE))return;
     L3Input in=input ? *input : (L3Input){0};
     in.move_x=axis(in.move_x); in.move_z=axis(in.move_z);
     in.look_x=axis(in.look_x); in.look_y=axis(in.look_y);
@@ -239,4 +299,19 @@ void l3_game_step(L3Game *g, const L3Input *input, float dt) {
         step(g,in,dt/n);
         in.pressed=0;
     }
+}
+
+int l3_game_position_valid(const L3Game *g,L3Vec3 p) {
+    if(!g||!g->valid||!isfinite(p.x)||!isfinite(p.y)||!isfinite(p.z))return 0;
+    float floor=height(g,p.x,p.z);
+    return floor!=100000.0f&&p.y>=floor-.001f&&p.y<floor+10&&!blocked(g,p.x,p.y,p.z,RADIUS,BODY_HEIGHT);
+}
+int l3_game_restore_position(L3Game *g,L3Vec3 p) {
+    if(!g||!g->valid||!isfinite(p.x)||!isfinite(p.z))return 0;
+    p.y=height(g,p.x,p.z);
+    if(p.y==100000.0f||blocked(g,p.x,p.y,p.z,RADIUS,BODY_HEIGHT))return 0;
+    L3Game next=*g;next.player.position=p;next.player.velocity=(L3Vec3){0,0,0};
+    next.player.speed=0;next.player.grounded=1;
+    next.coyote_seconds=next.jump_buffer_seconds=next.autopilot_stuck_seconds=next.camera_manual_seconds=0;
+    l3_story_after(&next);camera_update(&next,0,1);*g=next;return 1;
 }

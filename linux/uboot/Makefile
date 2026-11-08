@@ -9,7 +9,7 @@ SOURCE_DATE_EPOCH := 1791417600
 export SOURCE_DATE_EPOCH
 all: prepare
 	$(MAKE) -C $(SRC) O=$(OUT) CROSS_COMPILE=$(TC) prodock_console_defconfig
-	python3 ../tests/test_uboot_config.py
+	python3 ../tests/test_uboot_config.py --config $(OUT)/.config
 	$(MAKE) -C $(SRC) O=$(OUT) CROSS_COMPILE=$(TC) -j$(JOBS)
 prepare:
 	python3 prepare.py $(ARCHIVE) $(SRC)

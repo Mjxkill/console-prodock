@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import zlib
+from asset_sources import world_sources
 
 REPO = Path(__file__).resolve().parents[3]
 GAME = REPO / 'games/luma3d'
@@ -26,7 +27,7 @@ SUPPORT = [
     'fw_console/gpu_geometry.h', 'fw_console/gpu_geometry.c',
     'linux/drivers/prodock-uapi.h', 'linux/drivers/prodock-validate.h',
 ]
-WORLD = ['data.c', 'generated.h', 'heightfield.json', 'meshes.json', 'scene.json']
+WORLD = ['generated.h', 'heightfield.json', 'meshes.json', 'scene.json']
 FLAGS = ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
          '-Wno-misleading-indentation', '-ffp-contract=off',
          '-ffunction-sections', '-fdata-sections']
@@ -94,6 +95,11 @@ def main():
             copy(REPO/name, name)
         for name in WORLD:
             copy(world/name, 'games/luma3d/world/'+name)
+        for path in world_sources(world.parent):
+            copy(path, 'games/luma3d/'+str(path.relative_to(world.parent)))
+        if (world/'packed_world.h').exists():
+            copy(world/'packed_world.h', 'games/luma3d/world/packed_world.h')
+            copy(world.parent/'assets/game_assets.l3ap','games/luma3d/assets/game_assets.l3ap')
         for name in a.world_header:
             copy(world/name, 'games/luma3d/world/'+name)
         if renderer_tree:
@@ -112,10 +118,11 @@ def main():
                     data = tar.extractfile(member).read()
                     assert sha(data) == expected[name]
                     write(name, data, str(archive.relative_to(REPO))+'!'+name)
-        includes = ['-Igames/luma3d/include', '-Igames/luma3d/world',
+        includes = ['-Wa,-I,games/luma3d', '-Igames/luma3d/include', '-Igames/luma3d/world',
                     '-Ifw_console', '-Ilinux/drivers']
         sources = ['games/luma3d/'+s for s in COMMON if s.endswith('.c')]
-        sources += ['games/luma3d/world/data.c', 'fw_console/gpu_v1.c', 'fw_console/gpu_geometry.c']
+        sources += [str(p.relative_to(source)) for p in world_sources(source/'games/luma3d')]
+        sources += ['fw_console/gpu_v1.c', 'fw_console/gpu_geometry.c']
         cc = str(REPO/'linux/build/userbin/riscv32-prodock-linux-gcc')
         manifest['cross_wrapper_sha256'] = sha(Path(cc).read_bytes())
         manifest['cross_version'] = subprocess.check_output([cc, '--version'], text=True)

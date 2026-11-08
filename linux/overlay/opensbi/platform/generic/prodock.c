@@ -21,9 +21,9 @@ static int prodock_early_init(bool cold, const void *dt, const struct fdt_match 
     writel(0, (void *)0xe4000000);
     return 0;
 }
-/* Private Pro Dock functions within the Andes vendor extension. PIO drivers
- * do not need DMA services. The GPU owns separate reserved DDR; CPU writers
- * publish it before submission and invalidate after GPU completion.
+/* Private Pro Dock functions within the Andes vendor extension. SPI DMA and
+ * GPU users publish CPU writes before submission and acquire DMA writes after
+ * completion. Each caller owns its buffers throughout that interval.
  * L1D WBINVAL_ALL=6 is the SDK operation already qualified on this A25.
  * Single hart, M-mode interrupts masked by the SBI trap handler. */
 static int prodock_vendor(long fid, struct sbi_trap_regs *regs,

@@ -26,8 +26,8 @@ def prepare(archive, destination):
     shutil.copytree(HERE/'overlay', destination, dirs_exist_ok=True)
     # One maintained pump for Linux and U-Boot. This is a build snapshot,
     # not a second implementation to keep synchronized by hand.
-    for suffix in ('h', 'c'):
-        name = 'prodock-spi-pio.' + suffix
+    for name in ('prodock-spi-pio.h', 'prodock-spi-pio.c',
+                 'prodock-spi-dma.h', 'dma-transfer.c', 'dma-dispatch.c'):
         shutil.copy2(HERE.parent/'drivers'/name, destination/'drivers/spi'/name)
     for patch in sorted((HERE / 'patches').glob('*.patch')):
         stamp = destination / ('.prodock-' + patch.name + '.sha256')
@@ -60,6 +60,19 @@ def prepare(archive, destination):
     original = path.read_text()
     if common not in original:
         path.write_text(original+common)
+
+    dma_kconfig = ('\nconfig PRODOCK_SPI_DMA\n'
+        '\tbool "PRODOCK native SPI DMA with private cache-owned buffers"\n'
+        '\tdepends on PRODOCK_SPI && TARGET_PRODOCK_CONSOLE && RISCV_MMODE && !ARCH_RV64I\n'
+        '\tdefault y\n')
+    dma_makefile = ('\nobj-$(CONFIG_PRODOCK_SPI_DMA) += prodock_spi_dma.o '
+                    'dma-transfer.o dma-dispatch.o\n')
+    for name, addition in (('drivers/spi/Kconfig', dma_kconfig),
+                           ('drivers/spi/Makefile', dma_makefile)):
+        path = destination/name
+        original = path.read_text()
+        if addition not in original:
+            path.write_text(original+addition)
 
     board = destination / 'board/prodock/console'
     (board / 'image.h').write_text((HERE.parent / 'boot/image.h').read_text().replace(

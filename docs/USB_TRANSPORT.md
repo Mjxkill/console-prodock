@@ -78,6 +78,19 @@ There is not yet a supported public `console upload` command covering every boot
 state and payload type. A lab script expecting a particular firmware, prompt
 and board identity must not be presented as a universal installer.
 
+### Updating files on the SD through USB
+
+With Linux running and the SOFT-USB console responding, files can be transferred
+to a receiver on the board and written to its mounted SD. The card stays in the
+console: **PC → SOFT-USB → Linux receiver → SD filesystem**. Linux owns the
+filesystem throughout this operation; the PC does not need to see a USB disk.
+
+Verify the transferred file before installation, synchronize the SD writes,
+and verify the installed copy. An application can then be launched from its SD
+path. USB delivery, SD read/write speed and application startup are separate
+measurements. Updating a game file alone does not install the bootloader or
+configure automatic startup.
+
 ### Firmware mass storage and DDR staging
 
 The [SD/USB design](../ARCHI/SD_USB_DISQUE.md) adds optional SCSI transparent
@@ -127,6 +140,11 @@ The R6 test on the second Pro Dock observed ROM bootstrap → U-Boot → Linux �
 game autostart from SD, without CPU program injection or UART commands. The
 FPGA image was loaded into SRAM for that run; flash programming and autonomous
 FPGA power-on were outside its scope. See [the boot evidence](SD_SPI.md#observed-sd-boot-chain).
+
+A later [8 November test](development/PRODOCK_FLASH_20261108.md) verified R6
+persistent flash contents and automatic startup after flash reload, including
+fresh SOFT-USB enumeration and the DMA-enabled Linux shell. It did not transmit
+console commands or perform a physical power cycle.
 
 ## Completion criteria
 

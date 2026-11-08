@@ -122,6 +122,14 @@ static void journey(void) {
     w.route=route; w.route_count=5; w.collectibles=items; w.collectible_count=3;
     w.goal=route[4];
     assert(l3_game_init(&g,&w,1));
+    /* This synthetic 40 m world tests free-route physics, not the authored
+     * story NPCs at fixed valley coordinates. MAZE completes its objective
+     * through dialogue; begin after that quest/workshop checkpoint. Full
+     * narrative progression has independent real-world tests. */
+    g.story.phase=4;g.story.workshop_phase=4;g.story.workshop_mode=5;
+    g.story.wind_a=3;g.story.wind_b=2;g.objective_complete=1;
+    g.story.amber_phase=5;g.story.amber_met_nils=1;
+    g.story.amber_intake=1;g.story.amber_sluice=2;
     float worst_stuck=0;
     for (int i=0;i<2400;++i) {
         L3Vec3 before=g.player.position;

@@ -31,6 +31,8 @@ behavior must not be used to explain this driver's measurements.
 | Layer | Source / responsibility |
 |---|---|
 | Shared PIO engine | [`prodock-spi-pio.c`](../linux/drivers/prodock-spi-pio.c): controller configuration, synchronous FIFO exchange and explicit recovery |
+| Shared DMA core | [`dma-transfer.c`](../linux/drivers/dma-transfer.c): native ATCDMAC300 channel programming, completion, bounded abort and buffer ownership |
+| Shared transfer selection | [`dma-dispatch.c`](../linux/drivers/dma-dispatch.c): DMA chunks up to 512 bytes; final exchanges shorter than 16 bytes use PIO |
 | Declaration-only header | [`prodock-spi-pio.h`](../linux/drivers/prodock-spi-pio.h) |
 | Linux adapter | [`prodock-spi.c`](../linux/drivers/prodock-spi.c): SPI framework, GPIO CS and platform integration |
 | U-Boot adapter | [`prodock_spi.c`](../linux/uboot/overlay/drivers/spi/prodock_spi.c) |
@@ -99,7 +101,7 @@ must be inspected separately.
 | `pread` | Time inside the application's read call | Game decoding/upload/render time |
 | Game startup | Resources, decode, uploads, initialization | SPI-only throughput |
 
-The latest reported 411 internal **512-byte** chunks confirmed exactly 512 bytes
+An earlier PIO run of 411 internal **512-byte** chunks confirmed exactly 512 bytes
 sent and received each. Their approximate results were:
 
 | Population | Mean | Minimum | Maximum |
@@ -135,25 +137,80 @@ measurement and cannot be used as neutral evidence.
 
 ## DMA work
 
-The native DMAC at `0xf0c00000` has been identified by register reads. A candidate
-provider was compiled, and failure/teardown tests exposed real lifetime/error
-handling problems. This does **not** mean SPI DMA is operational.
+The native ATCDMAC300 is at `0xf0c00000` (ID `01023000`, configuration
+`c141c108`). Diagnostic Linux builds have exercised actual SPI DMA transfers
+and SD reads on Pro Dock. The maintained Linux and U-Boot drivers now use the
+shared implementation with `CONFIG_PRODOCK_SPI_DMA=y` in both profiles. Both
+canonical images are installed on the second Pro Dock. Normal automatic SD boot
+reached `6.12.112-prodock-spi-dma-r1` and its shell; a 262,514-byte file read and
+temporary write followed by unmount/read-only mount both passed full SHA checks.
+The temporary file was removed and SD left read-only. Exact evidence is in the
+[hardware result](../TESTS/spi_dma_production_20261107/HARDWARE_RESULT.json) and
+[integration test record](../TESTS/spi_dma_production_20261107/TEST_RECORD.md).
 
-Production integration still needs validated request routing, buffer/cache
-ownership, transfer completion, cancellation, timeout propagation and resource
-release. A provider that reports success after an abort failure would violate
-the project contract. No DMA performance gain is claimed until measured on the
-board with the actual driver and buffers.
+The initial U-Boot banner is absent, so the original aggregate capture remains
+`passed=false` despite the observed Linux boot. The pre-existing FAT dirty-volume
+warning and UART missing-IRQ message remain documented; no filesystem repair was
+performed, and the one-byte UART RX configuration is a separate diagnostic.
+These tests used the existing R6 FPGA image reloaded into SRAM. They do not
+establish a physical power-cycle boot, measured throughput improvement or new
+DMA-related filesystem corruption. Filesystem inspection remains outstanding.
+
+On 8 November, the same R6 bitstream was programmed into persistent FPGA flash
+and verified by a complete 16 MiB readback. Its subsequent flash reload started
+U-Boot and this DMA-enabled Linux automatically. The new passive capture includes
+the U-Boot banner and all startup checks passed. This does not change the earlier
+incomplete capture verdict. Game autostart was disabled; no physical power cycle
+was performed. See the [flash startup record](development/PRODOCK_FLASH_20261108.md).
+
+The DMA path uses channel 0 for TX and channel 1 for RX. RX is armed before TX;
+SPI starts after TX has supplied its FIFO. Both channels must complete with zero
+residual counts, no error, and an idle SPI with empty FIFOs before success.
+The driver copies received bytes to the caller only after acquiring its private
+RX buffer. DMA errors are returned, not retried through PIO. An unsuccessful
+abort retains the buffers and blocks further transfers rather than allowing DMA
+to write freed memory.
+
+Linux uses private pages and the platform SBI cache service. U-Boot runs in
+M-mode and needs the equivalent A25 cache operation; the generic U-Boot cache
+stubs are not sufficient on this configuration. Publication and acquisition
+are explicit ownership boundaries. This is a direct, synchronously polled DMA
+driver, not an interrupt-driven Linux DMAengine provider.
+
+The ROM bootstrap remains PIO. Linux and U-Boot keep PIO for short command,
+token and CRC exchanges. No DMA memory benchmark or diagnostic timing ring is
+required at normal probe or in the production transfer loop.
+
+The r5 experiment collected 16 samples per mode at each of ten sizes. For
+512 bytes, the medians were:
+
+| Interval | Median |
+|---|---:|
+| PIO transfer into cacheable CPU memory | 451.387 µs |
+| PIO through subsequent whole-L1D cache-service return | 607.358 µs |
+| DMA transfer completion | 595.661 µs |
+| DMA through CPU buffer acquisition | 753.201 µs |
+| DMA publication before the transfer, measured separately | 118.963 µs |
+
+These are SPI primitive intervals, not complete SD reads. Whole-cache service
+return is not a physical DDR timestamp, nor does it establish equal memory
+traffic between PIO and DMA. At nominal 20 MHz the 512-byte wire payload alone
+would take 204.8 µs. No speedup is inferred by comparing intervals with different
+endpoints. Raw samples, extremes and scope are retained in the
+[r5 hardware test record](../TESTS/spi_memory_completion_20261107/HARDWARE_TEST_RECORD.md).
 
 ## Tests and next discriminating checks
 
-The publication regression runs four separate local suites:
+The publication regression runs seven separate local suites:
 
 ```sh
 python3 linux/tests/test_spi_pio.py --out /tmp/spi_pio.json
 python3 linux/tests/test_spi_linux.py --out /tmp/spi_linux.json
 python3 linux/tests/test_spi_uboot.py --out /tmp/spi_uboot.json
 python3 linux/tests/test_mmc_spi_init.py --out /tmp/mmc_spi_init.json
+python3 linux/tests/test_spi_dma_core.py
+python3 linux/tests/test_spi_dma_linux.py
+python3 linux/tests/test_spi_uboot_dma.py
 ```
 
 These model FIFO ordering, boundaries, errors, adapter behavior and initialization.

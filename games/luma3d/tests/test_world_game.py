@@ -26,13 +26,24 @@ def main():
     assert h['width'] == h['height'] == 81 and h['spacing'] == 2 and h['origin'] == [0, 0]
     assert h['interpolation'] == 'triangular_00_to_11'
     heights = ',\n'.join(row(x) for x in h['heights'])
+    meshes = json.loads((ROOT / 'world/meshes.json').read_text())['meshes']
+    apron = meshes['workshop_bridge_apron_budget']
+    # Authoritative authored mesh, quantized by the public Q16 vertex format.
+    # Barycentric evaluation below is independent of the production lookup.
+    triangles = []
+    for face in apron['faces']:
+        triangles.append('{' + ','.join(row([round(v*65536)/65536 for v in apron['vertices'][i]])
+                                        for i in face['indices']) + '}')
     route = ','.join(row([p['x'], p['y'], p['z']]) for p in s['gameplay']['route'])
     items = ','.join(row(p['position']) for p in s['gameplay']['collectibles'])
     circles = []
     bridges = []
+    boxes = []
     for c in s['colliders']:
         if c['kind'] == 'circle':
             circles.append(row([c['x'], c['z'], c['radius'], c['min_y'], c['max_y']]))
+        elif c['kind'] == 'box':
+            boxes.append(row([c['x'],c['z'],c['length'],c['width'],c['min_y'],c['max_y'],c['yaw']]))
         elif c['kind'] == 'walkable_bridge':
             bridges.append(row([c['x'], c['z'], c['length'], c['width'], c['y'], c['arch_height'], c['yaw']]))
         else:
@@ -53,8 +64,10 @@ def main():
 #include <assert.h>
 #define COUNT(a) (sizeof(a)/sizeof((a)[0]))
 '''
+    code += 'static const float apron[][3][3]={' + ','.join(triangles) + '};\n'
     code += 'static const float terrain[81][81]={' + heights + '};\n'
     code += 'static const float circles[][5]={' + ','.join(circles) + '};\n'
+    code += 'static const float boxes[][7]={' + ','.join(boxes) + '};\n'
     code += 'static const float bridges[][7]={' + ','.join(bridges) + '};\n'
     code += 'static const float ribbons[][6]={' + ','.join(ribbons) + '};\n'
     code += 'static const L3Vec3 route[]={' + route + '}, items[]={' + items + '};\n'
@@ -78,6 +91,15 @@ static int on_bridge(float x,float z,float margin,float *y) {
 static float height(void *ctx,float x,float z) {
     (void)ctx; float y=ground(x,z),deck;
     if (on_bridge(x,z,0,&deck)) y=fmaxf(y,deck);
+    for(unsigned i=0;i<COUNT(apron);i++) {
+        const float (*v)[3]=apron[i];
+        double ax=v[1][0]-v[0][0],az=v[1][2]-v[0][2];
+        double bx=v[2][0]-v[0][0],bz=v[2][2]-v[0][2];
+        double dx=x-v[0][0],dz=z-v[0][2],det=ax*bz-az*bx;
+        double u=(dx*bz-dz*bx)/det,t=(ax*dz-az*dx)/det;
+        if(u>=-1e-6&&t>=-1e-6&&u+t<=1.000001)
+            y=fmaxf(y,v[0][1]+u*(v[1][1]-v[0][1])+t*(v[2][1]-v[0][1]));
+    }
     return y;
 }
 static int blocked(void *ctx,float x,float y,float z,float r,float h) {
@@ -85,6 +107,11 @@ static int blocked(void *ctx,float x,float y,float z,float r,float h) {
     for (unsigned i=0;i<COUNT(circles);++i) {
         const float *c=circles[i];
         if (y<c[4] && y+h>c[3] && hypotf(x-c[0],z-c[1])<r+c[2]) return 1;
+    }
+    for (unsigned i=0;i<COUNT(boxes);++i) {
+        const float *b=boxes[i]; float dx=x-b[0],dz=z-b[1];
+        float u=cosf(b[6])*dx-sinf(b[6])*dz,v=sinf(b[6])*dx+cosf(b[6])*dz;
+        if(y<b[5] && y+h>b[4] && fabsf(u)<b[2]/2+r && fabsf(v)<b[3]/2+r)return 1;
     }
     float deck;
     if (on_bridge(x,z,r,&deck) && y>=deck-.1f) return 0;
@@ -121,7 +148,25 @@ int main(void) {
             fprintf(stderr,"STUCK frame=%d time=%.2f position=(%.3f,%.3f,%.3f) route=%u direction=%d pickups=%u\\n",frame,g.time,g.player.position.x,g.player.position.y,g.player.position.z,g.route_index,g.route_direction,g.collected_count);
             return 2;
         }
-        if (g.completed_routes>=2) {
+        if (g.objective_complete) {
+            /* The current objective completes at the final dialogue. Recheck
+             * the independent physical return loop after all authored quest
+             * detours are complete; do not interpret the Amber portal as a
+             * movement discontinuity. This fixture stays inside the valley. */
+            assert(g.collected_count==COUNT(items));
+            assert(hypotf(g.player.position.x-w.goal.x,g.player.position.z-w.goal.z)<w.goal_radius);
+            L3Game free_route;assert(l3_game_init(&free_route,&w,1));
+            free_route.story.phase=4;free_route.story.workshop_phase=4;
+            free_route.story.workshop_mode=5;free_route.story.wind_a=3;free_route.story.wind_b=2;
+            free_route.story.amber_phase=5;free_route.story.amber_met_nils=1;
+            free_route.story.amber_intake=1;free_route.story.amber_sluice=2;
+            for(unsigned k=0;k<36000&&free_route.completed_routes<2;k++) {
+                L3Vec3 before=free_route.player.position;l3_game_step(&free_route,NULL,1.f/60);
+                assert(hypotf(free_route.player.position.x-before.x,free_route.player.position.z-before.z)<.12f);
+                assert(!blocked(NULL,free_route.player.position.x,free_route.player.position.y,free_route.player.position.z,.3f,1.65f));
+                assert(free_route.autopilot_stuck_seconds<=3);
+            }
+            assert(free_route.completed_routes>=2&&free_route.collected_count==COUNT(items));
             printf("{\\"passed\\":%s,\\"frames\\":%d,\\"simulation_seconds\\":%.3f,\\"walked_metres\\":%.3f,\\"collected\\":%u,\\"objective_complete\\":%d,\\"route_legs\\":%u,\\"worst_stuck_seconds\\":%.3f,\\"camera_burial_metres\\":%.3f}\\n",g.objective_complete?"true":"false",frame+1,(frame+1)/60.0,g.distance_walked,g.collected_count,g.objective_complete,g.completed_routes,worst_stuck,max_camera_burial);
             return !g.objective_complete;
         }
@@ -134,17 +179,25 @@ int main(void) {
     source = build / 'world_fixture.c'
     source.write_text(code)
     binary = build / 'test_world'
-    subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror',f'-I{ROOT / "include"}',str(ROOT / 'src/game.c'),str(source),'-lm','-o',str(binary)], check=True)
+    # Use current gameplay dependencies, not the former single-file game.
+    from run_current import sources
+    inputs = [str(p) for p in sources() if p.name not in ('main.c', 'render.c')]
+    subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror',
+                    '-Wno-misleading-indentation','-ffunction-sections','-fdata-sections',
+                    f'-I{ROOT/"include"}',f'-I{ROOT/"minigames"}',f'-I{ROOT/"world"}',
+                    f'-I{ROOT/"../../fw_console"}',f'-I{ROOT/"../../linux/drivers"}',
+                    *inputs,str(source),'-Wl,--gc-sections','-lm','-o',str(binary)], check=True)
     result = subprocess.run([str(binary)], capture_output=True, text=True)
     print(result.stdout, end='')
     print(result.stderr, end='')
     report = {'passed': result.returncode == 0, 'returncode': result.returncode,
               'stdout': result.stdout, 'stderr': result.stderr,
-              'context': 'Local JSON witness through real gameplay; independent collision adapter; no rendering/hardware claim',
+              'context': 'Current story objective plus two free-route legs after completed-quest checkpoint; independent JSON collision adapter; no rendering/hardware claim',
               'sources': {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in
-                          [ROOT/'world/scene.json', ROOT/'world/heightfield.json', ROOT/'src/game.c',ROOT/'include/luma3d_game.h',Path(__file__)]}}
+                          [ROOT/'world/scene.json', ROOT/'world/heightfield.json', ROOT/'world/meshes.json', ROOT/'src/game.c',ROOT/'include/luma3d_game.h',Path(__file__)]}}
     if result.returncode == 0:
         report['measurement'] = json.loads(result.stdout)
+        report['free_route_contract'] = 'Two full physical legs and all pickups asserted after completed-quest checkpoint'
     (build / 'result.json').write_text(json.dumps(report, indent=2)+'\n')
     raise SystemExit(result.returncode)
 

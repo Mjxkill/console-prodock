@@ -49,8 +49,10 @@ in Git history rather than presented as competing downloads.
 
 The **Pro Dock SD boot works**: the resident loader reads U-Boot, U-Boot reads
 Linux, and Linux starts the game automatically. Loading is currently slow.
-The published SD boot observation used the R6 configuration loaded into FPGA
-SRAM; persistent FPGA flash startup is listed separately in the release guide.
+R6 has also been programmed into persistent flash and reloaded successfully,
+followed by automatic SD startup to Linux with the DMA-enabled software.
+See the [flash startup test](docs/development/PRODOCK_FLASH_20261108.md) for the
+exact versions and the separate physical power-cycle check still to perform.
 
 Connect **SOFT-USB** for the Linux terminal. Its link runs in USB 2.0 High-Speed
 mode (480 Mbit/s link rate). Software transfer support exists experimentally;

@@ -97,7 +97,7 @@ def _json(path, boundary):
     try:
         value = json.loads(raw)
         return value, None
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, RecursionError):
         return None, 'json_incomplete'
 
 
@@ -378,6 +378,8 @@ def _review(root, registry, row):
     score = _number(e.get('score'))
     out.update(state=verdicts[e['verdict']], verdict=e['verdict'],
                score=score if score is not None and score <= 100 else None,
+               review_s=_number(e.get('review_seconds')),
+               rework_s=_number(e.get('rework_seconds')),
                evaluator_type=e['evaluator_type'],
                evaluated_at=_utc(_epoch(e.get('evaluated_at'))),
                evidence=str(proof.relative_to(root)))

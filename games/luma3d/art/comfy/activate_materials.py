@@ -27,11 +27,15 @@ def main():
     provenance=dict(prompt_id=t['prompt_id'],workflow=t['workflow'],source_sha256=t['source_sha256'],import_report=str((candidate/'report.json').relative_to(ART)))))
  selection=dict(schema=1,status='active_reviewed_import',project_object_uv=True,review_evidence=args.review_evidence,textures=textures)
  (ART/'material_selection.json').write_text(json.dumps(selection,ensure_ascii=False,indent=2)+'\n')
- subprocess.run([sys.executable,str(ROOT/'tools/build_world.py')],check=True,capture_output=True,text=True)
+ # The maintained world contains later authored geometry and atlas textures.
+ # Replace only these eight named textures; never recreate the original world.
+ command=[sys.executable,str(ROOT/'world/export_c.py'),'--texture-dir',str(candidate)]
+ for t in textures:command+=['--texture-id',t['id']]
+ subprocess.run(command,check=True,capture_output=True,text=True)
  assert all(sha(ROOT/'world'/name)==digest for name,digest in geometry.items()),'Texture import changed geometry or physics'
- subprocess.run([sys.executable,str(ROOT/'world/export_c.py')],check=True,capture_output=True,text=True)
+ for t in textures:shutil.copyfile(candidate/(t['id']+'.rgb565'),ART/(t['id']+'.rgb565'))
  result=dict(status='PASS',scope='Reviewed texture bank activated; active geometry, heightfield, scene and physics unchanged. Native renderer tests remain separate.',
   review_evidence=args.review_evidence,preserved_world_sha256=geometry,previous_art_sha256=original,
-  active_art_sha256={t['id']:sha(ART/(t['id']+'.rgb565')) for t in textures},active_data_sha256=sha(ROOT/'world/data.c'))
+  active_art_sha256={t['id']:sha(ART/(t['id']+'.rgb565')) for t in textures},active_pack_sha256=sha(ROOT/'assets/game_assets.l3ap'))
  (candidate/'activation_report.json').write_text(json.dumps(result,indent=2)+'\n');print('Imported eight reviewed materials; geometry and physics hashes unchanged.')
 if __name__=='__main__':main()

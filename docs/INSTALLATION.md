@@ -182,6 +182,27 @@ Its [release guide](../releases/luma3d-maze-20261103/README.md) gives the exact
 executable and host-side build options. A rebuilt current SD package is a new
 package, distinct from the downloadable SD boot reference.
 
+To include the current exploration game in a development SD package:
+
+```sh
+make -C games/luma3d -j4 riscv
+game_sha=$(sha256sum games/luma3d/build/luma3d-riscv | cut -d' ' -f1)
+python3 linux/sd_package.py --candidate \
+  --linux-game games/luma3d/build/luma3d-riscv --linux-game-sha "$game_sha"
+```
+
+This adds the native Linux executable `PRODOCK/LUMA3D.ELF` and its `GAME.SHA`
+checksum. These two files do not use the `PDCKBOOT` wrapper. A newly rebuilt
+Pro Dock initramfs enables the common autostart hook; the Neo profile disables
+it. The hook mounts SD read-only, verifies the checksum and launches
+`LUMA3D.ELF --full-tour` once. Quitting returns to the terminal. Mount, checksum
+or game failures remain visible and also return to the terminal. The exact
+kernel command-line token `prodock.autoplay=0` disables autostart.
+
+Rebuild Linux to include this hook; adding the executable to an older SD image
+does not update its initramfs. The [startup test record](development/PRODOCK_AUTOPLAY_20261108.md)
+distinguishes the installed test image from the current source implementation.
+
 ## Build current FPGA development sources
 
 After bootstrap and the current regression:

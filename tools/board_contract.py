@@ -18,7 +18,8 @@ CACHE = 'TESTS/dual_board/latest.json'
 SCOPES = ('tang/rtl/', 'tang/constr/', 'tang/boards/', 'fw_console/', 'linux/', 'tools/')
 REQUIRED_TESTS = ('contract', 'bridge', 'ddr_prodock', 'ddr_neo', 'usb_msc', 'geometry',
                   'scanout_prodock', 'scanout_neo', 'text_both', 'dashboard_both', 'nebula_both',
-                  'spi_pio', 'spi_uboot', 'spi_linux', 'mmc_spi_init')
+                  'spi_pio', 'spi_uboot', 'spi_linux', 'mmc_spi_init',
+                  'spi_dma_core', 'spi_dma_linux', 'spi_dma_uboot')
 
 
 def sha(path):
@@ -37,6 +38,30 @@ def production_path(name):
            for x in p.parts[:-1]):
         return False
     if name.startswith('games/'):
+        # The maintained Linux game uses headers, minigames and generated world
+        # data outside src/. Hash those real compile inputs too, while keeping
+        # snapshots and test baselines outside the production inventory.
+        if p.parts[:2] == ('games', 'luma3d'):
+            # These are direct binary-link and regeneration inputs, common to
+            # both display profiles; do not leave the new pack outside hashing.
+            if name in (
+                'games/luma3d/assets/packed_assets.S',
+                'games/luma3d/assets/cloud_background.S',
+                'games/luma3d/assets/cloud_400.rgb565',
+                'games/luma3d/assets/cloud_640.rgb565',
+                'games/luma3d/assets/game_assets.l3ap',
+                'games/luma3d/assets/resource_index.json',
+                'games/luma3d/assets/world_textures.json',
+                'games/luma3d/tools/asset_pack.py',
+                'games/luma3d/tools/asset_writer.py',
+                'games/luma3d/tools/asset_sources.py',
+                'games/luma3d/art/comfy/activate_materials.py',
+            ):
+                return True
+            if len(p.parts) == 3 and p.name in ('Makefile', 'sources.mk'):
+                return True
+            if len(p.parts) == 4 and p.parts[2] in ('include', 'minigames', 'world'):
+                return p.suffix in ('.c', '.h', '.inc') or name == 'games/luma3d/world/export_c.py'
         return (len(p.parts) > 3 and p.parts[2] == 'src') or name.startswith('games/common/')
     if name.startswith('tools/'):
         return p.suffix == '.py'
