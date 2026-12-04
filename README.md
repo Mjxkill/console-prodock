@@ -14,10 +14,10 @@ text console and a developing exploration game with multiple activities.
 The Pro Dock runs the demonstrations and Linux games. Neo support and the
 complete SD/USB installation experience are still being developed.
 
-| Board | Display | Status — 4 November 2026 |
+| Board | Display | Hardware status |
 |---|---|---|
 | **Tang Mega Pro Dock 138K** | **800 × 480 LCD** | R6: LCD graphics, Linux, games and SD boot work; SD loading is slow; USB software installation is in development |
-| **Tang Neo / Console 138K** | **1280 × 720 HDMI** | Displays HDMI test patterns; graphics debugging is ongoing and games are not ready to use |
+| **Tang Neo / Console 138K** | **1280 × 720 HDMI** | Revision B runs the Linux console with a stable live dashboard. [Tested FPGA and Linux image, 4 December](releases/neo-b-20261204/README.md) |
 
 ## Documentation
 

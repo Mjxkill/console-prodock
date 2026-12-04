@@ -9,13 +9,9 @@ import struct
 import subprocess
 import sys
 import zlib
+from boot_image import LAYOUT, wrap
 HERE = Path(__file__).resolve().parent
 BUILD = HERE / 'build'
-LAYOUT = {1: (0x06000000, 0x06000000, 0x800000),
-          2: (0x07c00000, 0x07c00000, 0x2000000),
-          3: (0xa0000000, 0xa000000c, 0x10000),
-          4: (0xa0000000, 0xa000000c, 0x10000),
-          5: (0x04000000, 0, 0x800000), 6: (0x05000000, 0, 0x800000)}
 # Optional static RV32 Linux ELF, validated before any output is written.
 # Packaging size bound for the optional Linux ELF: 32 MiB of packaging output,
 # not a PDCKBOOT loading slot for this image.
@@ -24,14 +20,6 @@ ELF_MAGIC = b'\x7fELF'
 EI_CLASS32, EI_LSB, EI_VERSION = 1, 1, 1
 ET_EXEC, PT_LOAD, PT_DYNAMIC, PT_INTERP, PF_X = 2, 1, 2, 3, 1
 EM_RISCV = 243  # RISC-V e_machine
-
-
-def wrap(data, kind):
-    base, entry, maximum = LAYOUT[kind]
-    if not data or len(data) > maximum or (entry and entry - base >= len(data)):
-        raise ValueError('Image vide, trop grande ou entrée hors image')
-    header = b'PDCKBOOT' + struct.pack('<7I', 1, kind, base, entry, len(data), zlib.crc32(data), 0x1ff)
-    return header + struct.pack('<I', zlib.crc32(header)) + data
 
 
 def _check_rv32_static_exec(data):

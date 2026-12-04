@@ -1,8 +1,6 @@
 # Board releases and exact versions
 
-There is one selected FPGA version for each board. **Pro Dock R6 is the
-current working console image. Neo REJECT R1 is a diagnostic reference, not
-a working game-console release.** FPGA images must match their board.
+The [Neo revision B 720p Linux console archive](../releases/neo-b-20261204/README.md) preserves the FPGA image, bootloader and Linux display driver tested on 4 December 2026. The physical HDMI test recorded zero late scanlines across 3,923 frames. Pro Dock R6 and the earlier Neo REJECT R1 diagnostic are documented below.
 
 ## Tang Mega Pro Dock: R6
 
@@ -59,7 +57,7 @@ Linux/SD packaging and [all games](GAMES.md) for the separate bare-metal demos.
 The `LINUX.BIN`, `UBOOT.BIN` and game file identities must be retained together
 when an SD image is assembled; replacing one component creates a new package.
 
-## Tang Neo / Console: REJECT R1 diagnostic
+## Historical Tang Neo / Console REJECT R1 diagnostic
 
 The [Neo diagnostic package](../releases/fpga/neo_reject_r1/README.md) identifies
 the exact image and preserved routed-design inputs. It is useful for reproducing

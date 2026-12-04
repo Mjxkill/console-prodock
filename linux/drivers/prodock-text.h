@@ -77,11 +77,37 @@ static const struct fb_tile_ops prodock_tile_ops = {
     .fb_settile = text_font, .fb_tilecopy = text_copy, .fb_tilefill = text_fill,
     .fb_tileblit = text_blit, .fb_tilecursor = text_cursor, .fb_get_tilemax = text_max,
 };
-/* GPU lock held. Fill only inactive maps/atlas; commit acknowledges that the
+/* GPU lock held. Both functions below write only the inactive map
+ * bank at dst. text_pair stores one changed pair of effective cells a, b
+ * (cursor already applied) at even cell column x, cell row y of surface t.
+ * diff has bits 12..15 set if a background colour changed and bits 0..11 if
+ * a glyph or foreground colour changed. staged: the tile maps were already
+ * uploaded whole, only a linear background remains. Every access is one
+ * aligned 32-bit word; map rows outside the allocation are clipped. */
+static void text_pair(void __iomem *dst, const struct pd_text_surface *t, unsigned x, unsigned y,
+                      u16 a, u16 b, u16 diff, bool staged)
+{
+    unsigned half, line;
+    for (half = 0; half < 2 && y * 2 + half < t->tile_rows; ++half) {
+        unsigned entry = (((y * 2 + half) << t->w_log2) + x) * 2;
+        if (t->pitch && (diff & 0xf000)) {
+            void __iomem *px = dst + t->back + (y * 2 + half) * 8 * t->pitch + x * 8;
+            for (line = 0; line < 8; ++line, px += t->pitch) {
+                writel_relaxed(pd_text_fill(a), px); writel_relaxed(pd_text_fill(a), px + 4);
+                writel_relaxed(pd_text_fill(b), px + 8); writel_relaxed(pd_text_fill(b), px + 12);
+            }
+        }
+        if (staged) continue;
+        if (!t->pitch && (diff & 0xf000)) writel_relaxed(pd_text_pair(a,b,half,0), dst + t->back + entry);
+        if (diff & 0x0fff) writel_relaxed(pd_text_pair(a,b,half,1), dst + t->front + entry);
+    }
+}
+/* Fill only inactive maps/atlas; commit acknowledges that the
  * reader has stopped using the old descriptor bank before it can be reused. */
 static int text_present(struct prodock_gpu *p)
 {
     struct prodock_scene s = p->scene;
+    struct pd_text_plan plan;
     unsigned long flags;
     unsigned i, bank = p->map_bank, atlas = p->atlas_bank;
     unsigned cols = p->layout == PRODOCK_TERMINAL ? p->columns : p->columns / 2;
@@ -90,6 +116,9 @@ static int text_present(struct prodock_gpu *p)
     bool dirty, font_dirty;
     u32 palette[16];
     u64 stamp = ktime_get_ns();
+    /* Configuration: bank packing for this board and layout. */
+    pd_text_plan_for(&plan, p->geometry.board == PRODOCK_BOARD_NEO && p->width == 1280 &&
+                     p->height == 720, p->layout == PRODOCK_TERMINAL, p->map_w_log2, p->map_h_log2);
     if (p->faulted) return -EIO;
     ret = display_wait(p);
     if (ret) return ret;
@@ -112,34 +141,38 @@ static int text_present(struct prodock_gpu *p)
             memcpy_toio(p->text_io + atlas * PD_ATLAS_BYTES, p->atlas, PD_ATLAS_BYTES);
         }
         {
-            unsigned part,x,y,half;
+            unsigned part,x,y;
             bool full = !p->map_valid[bank] || p->map_columns[bank] != cols || p->map_rows[bank] != rows;
             u16 *old = p->cell_shadow + bank * PD_SNAPSHOT_CELLS;
-            void __iomem *dst = p->text_io + PD_MAP_OFFSET + bank * 4 * p->map_bytes;
+            void __iomem *dst = p->text_io + PD_MAP_OFFSET + bank * plan.bank_bytes;
+            /* Recovery of a bank that is new or holds another layout: build
+             * exactly the allocated map rows (neutral fringe included) in
+             * the staging buffer and upload them; never the nominal map. */
             if (full) {
-                pd_text_map_sized(p->maps, p->maps + p->map_bytes / 2, p->snapshot, cols, rows, cursor,
-                                  PD_CELL_STRIDE, p->map_width, p->map_height);
-                pd_text_map_sized(p->maps + p->map_bytes, p->maps + p->map_bytes * 3 / 2,
-                            p->snapshot + PD_CELLS, p->columns, p->debug_rows, -1,
-                            PD_CELL_STRIDE, p->map_width, p->map_height);
-                memcpy_toio(dst, p->maps, (4 * p->map_bytes));
+                for (part = 0; part < plan.parts; ++part) {
+                    const struct pd_text_surface *t = &plan.part[part];
+                    pd_text_map_sized(t->pitch ? NULL : p->maps + t->back / 2, p->maps + t->front / 2,
+                                      p->snapshot + (part ? PD_CELLS : 0), part ? p->columns : cols,
+                                      part ? p->debug_rows : rows, part ? -1 : cursor,
+                                      PD_CELL_STRIDE, 1U << t->w_log2, t->tile_rows);
+                }
+                memcpy_toio(dst, p->maps, plan.upload_bytes);
             }
-            /* Compare character pairs, not entire 64 KiB tile maps. Each
-             * bank keeps its OWN effective cells (including the cursor).
-             * A changed pair needs four aligned DDR writes, no readback. */
-            for (part = 0; part < 2; ++part) {
+            /* Normal work: compare character pairs, not entire tile maps.
+             * Each bank keeps its OWN effective cells (including the cursor).
+             * A changed pair needs at most four aligned DDR writes in tile
+             * maps (64 for a changed linear background), no readback. */
+            for (part = 0; part < plan.parts; ++part) {
                 unsigned base = part ? PD_CELLS : 0;
                 unsigned width = part ? p->columns : cols, height = part ? p->debug_rows : rows;
                 for (y = 0; y < height; ++y) for (x = 0; x < width; x += 2) {
                     unsigned index = base + y * PD_CELL_STRIDE + x;
                     u16 a = pd_text_cell(p->snapshot[index], !part && cursor == (int)(y * PD_CELL_STRIDE + x));
                     u16 b = pd_text_cell(p->snapshot[index + 1], !part && cursor == (int)(y * PD_CELL_STRIDE + x + 1));
-                    if (!full && old[index] == a && old[index + 1] == b) continue;
-                    if (!full) for (half = 0; half < 2; ++half) {
-                        unsigned off = part * 2 * p->map_bytes + ((y * 2 + half) * p->map_width + x) * 2;
-                        writel_relaxed(pd_text_pair(a,b,half,0), dst + off);
-                        writel_relaxed(pd_text_pair(a,b,half,1), dst + off + p->map_bytes);
-                    }
+                    u16 diff = (old[index] ^ a) | (old[index + 1] ^ b);
+                    if (!full && !diff) continue;
+                    text_pair(dst, &plan.part[part], x, y, a, b,
+                              full || !plan.packed ? 0xffff : diff, full);
                     old[index] = a; old[index + 1] = b;
                 }
             }
@@ -154,16 +187,12 @@ static int text_present(struct prodock_gpu *p)
     memset(s.layers + 12, 0, 4 * sizeof(s.layers[0]));
     if (p->layout != PRODOCK_GAME) {
         if (s.format == 7) s.format = 3;
-        pd_text_layer_sized(s.layers[12], bank, 0, atlas, p->layout == PRODOCK_SPLIT ? p->width / 2 : 0,
-                       0, cols * 8, p->layout == PRODOCK_TERMINAL ? p->height : p->height / 2,
-                       p->map_w_log2, p->map_h_log2);
-        pd_text_layer_sized(s.layers[13], bank, 1, atlas, p->layout == PRODOCK_SPLIT ? p->width / 2 : 0,
-                       0, cols * 8, p->layout == PRODOCK_TERMINAL ? p->height : p->height / 2,
-                       p->map_w_log2, p->map_h_log2);
-        if (p->layout == PRODOCK_SPLIT) {
-            pd_text_layer_sized(s.layers[14], bank, 2, atlas, 0, p->height / 2, p->width, p->height / 2, p->map_w_log2, p->map_h_log2);
-            pd_text_layer_sized(s.layers[15], bank, 3, atlas, 0, p->height / 2, p->width, p->height / 2, p->map_w_log2, p->map_h_log2);
-        }
+        /* Planes 0,1: console (right half in split); 2,3: debug, bottom half. */
+        for (i = 0; i < (p->layout == PRODOCK_SPLIT ? 4 : 2); ++i)
+            pd_text_layer_planned(s.layers[12 + i], &plan, bank, i, atlas,
+                                  i < 2 && p->layout == PRODOCK_SPLIT ? p->width / 2 : 0,
+                                  i < 2 ? 0 : p->height / 2, i < 2 ? cols * 8 : p->width,
+                                  p->layout == PRODOCK_TERMINAL ? p->height : p->height / 2);
     }
     s.layers_enabled = 1;
     p->text_ns += ktime_get_ns() - stamp;
@@ -184,7 +213,7 @@ static void text_flush(struct work_struct *work)
          * Avoid inserting an extra vblank/lock wait between SUBMIT/PRESENT.
          * If it stops presenting, the terminal still refreshes within 50 ms
          * plus its next vblank (instead of waiting for the application). */
-        if (p->opened && time_before(jiffies, p->last_game_present + max(1, HZ / 20)))
+        if (p->opened && get_jiffies_64() < p->game_present_deadline)
             schedule_delayed_work(&p->text_work, max(1, HZ / 20));
         else text_present(p);
     }

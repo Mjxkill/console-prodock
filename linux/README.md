@@ -58,6 +58,12 @@ concurrently with the kernel.
 
 ## Build and local checks
 
+`make -C linux BOARD=neo all` produces the Neo Linux update at
+`linux/build-neo/sd/PRODOCK/LINUX.BIN`. The update contains OpenSBI, the Neo
+device tree, the kernel and its root filesystem. On the Neo B 720p split
+screen the driver reads the lower dashboard background as consecutive palette
+indices. The dashboard counts scanlines that missed their display deadline.
+
 Prepare the dependencies and selected board profile using the installation guide.
 From the repository root, a development build uses:
 

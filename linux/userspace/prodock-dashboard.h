@@ -104,7 +104,7 @@ static void pd_dashboard_geometry(struct prodock_debug_text *t,const struct prod
     pd_bar(t,3,9,37,s->line_cycles,budget,line>=90?PD_RED:line>=80?PD_AMBER:PD_GREEN,1);
     pd_label(t,3,10,38,s->errors||s->faulted?PD_RED:PD_GREY,0,"Defauts GPU %08x   Faute %u",s->errors,s->faulted);
     pd_label(t,3,11,38,s->underflows||s->invalid_layers||s->invalid_sprites?PD_RED:PD_GREY,0,
-             "Sous-alim %u  Inv. C/S %u/%u",s->underflows,s->invalid_layers,s->invalid_sprites);
+             "Lignes en retard %u  Inv C/S %u/%u",s->underflows,s->invalid_layers,s->invalid_sprites);
     pd_label(t,3,12,38,PD_GREY,0,"Total commandes %llu",(unsigned long long)sent);
     const char *usb_state=!usb_known?"ETAT INCONNU":usb_bad?"DEFAUT USB":!(s->usb_status&32)?"DECONNECTE":usb_warn?"RESET MEMORISE":"HS CONNECTE";
     pd_light(t,46,3,usb_colour,23,usb_state);

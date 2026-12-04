@@ -124,8 +124,10 @@ et à valider dans le pilote Linux, qui accepte actuellement les opcodes 1–30.
 Le bandeau de diagnostic est actualisé chaque seconde. Les FPS correspondent
 aux PRESENT réussis du jeu, la fréquence LCD au compteur de trames matérielles,
 et le débit de commandes aux commandes effectivement envoyées par le pilote.
-Les erreurs, les sous-alimentations et le maximum de cycles par ligne sont
-lus dans le FPGA. L'état USB provient des registres UMSC en lecture seule ;
+Le FPGA compte une ligne en retard lorsque ses pixels ne sont pas prêts au
+début du balayage. Il affiche alors cette ligne en noir. Le bandeau affiche
+le total depuis la remise à zéro du compteur, les erreurs GPU et le maximum
+de cycles par ligne. L'état USB provient des registres UMSC en lecture seule ;
 les compteurs SD sont ceux de `/sys/block/mmcblk0/stat`. Aucun accès SD
 supplémentaire n'est déclenché pour afficher ces informations.
 
@@ -139,7 +141,7 @@ le pilote ne republie que les paires de cellules qui ont changé.
 
 | Tableau | Valeurs et représentation |
 |---|---|
-| GPU / affichage | FPS du jeu, Hz LCD, commandes/s, total des commandes, maximum de cycles par ligne, masque d'erreurs, faute du pilote, sous-alimentations, couches et sprites invalides |
+| GPU / affichage | FPS du jeu, Hz LCD, commandes/s, total des commandes, maximum de cycles par ligne, masque d'erreurs, faute du pilote, lignes en retard, couches et sprites invalides |
 | USB / console | Liaison HS et vitesse négociée, console CDC/UART2, perte FIFO MSC, resets mémorisés, disque USB servi/inactif, registre brut |
 | SD / stockage | Présence, capacité, secteurs, lecture/écriture en Kio/s et volumes cumulés lus/écrits |
 

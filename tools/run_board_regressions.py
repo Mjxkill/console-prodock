@@ -30,6 +30,7 @@ def commands(out):
         ('scanout_prodock', [py, 'linux/tests/test_nebula_scanout.py', '--out', str(out/'scanout_prodock')]),
         ('scanout_neo', [py, 'linux/tests/test_nebula_scanout.py', '--720p', '--out', str(out/'scanout_neo')]),
         ('text_both', [py, 'linux/tests/test_text_model.py']),
+        ('text_deadline_both', [py, 'linux/tests/test_text_deadline.py']),
         ('dashboard_both', [py, 'linux/tests/test_dashboard.py']),
         ('nebula_both', [py, 'linux/tests/test_nebula.py']),
         ('spi_pio', [py, 'linux/tests/test_spi_pio.py', '--out', str(out/'spi_pio.json')]),

@@ -11,7 +11,39 @@ source=r'''
 #include <stdlib.h>
 #include "prodock-text-model.h"
 #include "prodock-validate.h"
+
+/* The Neo's lower 1280x360 surface is read as contiguous palette indices.
+ * The last visible row consumes only half of the 23rd glyph row. */
+static void check_banner(void) {
+    struct pd_text_plan plan;
+    uint32_t back[8], front[8], legacy[8];
+    pd_text_plan_for(&plan, 1, 0, 8, 7);
+    for (unsigned bank = 0; bank < 2; ++bank) {
+        unsigned begin = PD_TEXT_BASE + PD_MAP_OFFSET + bank * plan.bank_bytes;
+        pd_text_layer_planned(back, &plan, bank, 2, 0, 0, 360, 1280, 360);
+        pd_text_layer_planned(front, &plan, bank, 3, 0, 0, 360, 1280, 360);
+        assert(back[6] == 1 && back[5] == 1280 && back[1] == (360U << 16 | 1280));
+        assert(front[6] == 7 && front[0] >= begin);
+        assert(front[0] + 45 * 256 * sizeof(uint16_t) <= back[0]);
+        assert(back[0] + 360 * back[5] <= begin + plan.bank_bytes);
+        assert(begin + plan.bank_bytes <= PD_TEXT_BASE + 0x200000);
+    }
+    uint16_t cells[23] = {0}, glyphs[46];
+    cells[22] = 0x3f41;
+    glyphs[45] = 0xabba;
+    pd_text_map_sized(NULL, glyphs, cells, 1, 23, -1, 1, 1, 45);
+    assert(glyphs[44] == 15 * 512 + 'A' * 2 && glyphs[45] == 0xabba);
+    assert(pd_text_fill(cells[22]) == 0xf3f3f3f3U);
+    pd_text_plan_for(&plan, 0, 0, 7, 6);
+    for (unsigned bank = 0; bank < 2; ++bank) for (unsigned plane = 0; plane < 4; ++plane) {
+        pd_text_layer_planned(front, &plan, bank, plane, 1, 0, 240, 800, 240);
+        pd_text_layer_sized(legacy, bank, plane, 1, 0, 240, 800, 240, 7, 6);
+        for (unsigned word = 0; word < 8; ++word) assert(front[word] == legacy[word]);
+    }
+}
+
 int main(void) {
+    check_banner();
     uint8_t font[4096];
     uint8_t *atlas=malloc(PD_ATLAS_BYTES);
     uint16_t cells[3000],*b=malloc(PD_MAP_BYTES),*f=malloc(PD_MAP_BYTES);

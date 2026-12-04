@@ -59,6 +59,7 @@ int main(void)
     b.errors=0x80000001;b.underflows=100;b.usb_status|=128;
     pd_dashboard(&v.t,&b,&a,&sd,&old,1);
     assert(colour(&v.t,79,0)==PD_RED && contains(&v.t,10,"80000001"));
+    assert(contains(&v.t,11,"Lignes en retard 100") && colour(&v.t,3,11)==PD_RED);
     assert(contains(&v.t,7,"PERTE"));
     save(&v.t,"fault.cells");
     b.errors=0;b.underflows=0;b.usb_status=0xffffffffU;

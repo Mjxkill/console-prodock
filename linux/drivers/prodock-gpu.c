@@ -65,7 +65,8 @@ struct prodock_gpu {
     struct prodock_scene descriptors[2];
     unsigned descriptor_bank;
     bool descriptor_valid[2];
-    unsigned long last_game_present;
+    /* Zero until the first successful public PRESENT. */
+    u64 game_present_deadline;
 };
 static int display_wait(struct prodock_gpu *p)
 {
@@ -248,7 +249,10 @@ static int present(struct prodock_gpu *p, const struct prodock_scene *s)
             ((s->sprites[i][2] >> 20) & 15) >= 12) return -EBUSY;
     p->scene = *s;
     ret = text_present(p);
-    if (!ret) { ++p->game_presents; p->last_game_present = jiffies; }
+    if (!ret) {
+        ++p->game_presents;
+        p->game_present_deadline = get_jiffies_64() + max(1, HZ / 20);
+    }
     return ret;
 }
 static long gpu_ioctl(struct file *file, unsigned int cmd, unsigned long arg)

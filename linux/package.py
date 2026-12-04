@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Manifest for the volatile Pro Dock Linux payload. No disk/flash writes."""
+"""Build Linux launchers and manifests, including the Neo SD kernel image."""
 import os
 import hashlib
 import json
@@ -9,6 +9,8 @@ import struct
 import argparse
 import sys
 from pathlib import Path
+from boot_image import wrap
+from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parent
 BOARD = os.environ.get('CONSOLE_BOARD', 'prodock')
 if BOARD not in ('prodock', 'neo'): raise ValueError('Unknown CONSOLE_BOARD')
@@ -84,6 +86,16 @@ def main():
     (BUILD / 'launch_packed.bin').write_bytes(launch)
     result['launcher_packed'] = {'entry': 0xa000000c, 'load': 0xa0000000,
         'stage': 0x10000000, 'bytes': len(launch), 'sha256': hashlib.sha256(launch).hexdigest()}
+    if BOARD == 'neo':
+        path = BUILD / 'sd/PRODOCK/LINUX.BIN'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        image = wrap(payload, 2)
+        with TemporaryDirectory(dir=path.parent) as temp:
+            pending = Path(temp) / path.name
+            pending.write_bytes(image)
+            pending.replace(path)
+        result['files'][str(path.relative_to(BUILD))] = {
+            'bytes': len(image), 'sha256': hashlib.sha256(image).hexdigest()}
     (BUILD / 'manifest.json').write_text(json.dumps(result, indent=2) + '\n')
-    print('Pro Dock volatile Linux package ready')
+    print(result['board'], 'Linux package ready')
 if __name__ == '__main__': main()
